@@ -1,10 +1,18 @@
-"""Streamlit demo cho Honda Entitlement Resolver (PoC §8) — split-screen SLM vs RAG.
+"""Streamlit demo cho Honda Entitlement Resolver (PoC §8) — multipage: /customer · /services.
 
-Chạy:  uv run streamlit run app.py
+Chạy:  uv run streamlit run app.py   (mở /customer hoặc /services)
 
-Nhập lời than thô của khách → SLM closed-book đọc cue → suy ra RC (differential + confidence +
-to_confirm) → nhả runbook (business fields) + artifacts. Cột phải: RAG "copy nearest ticket" để
-đối chứng (sai RC trên ca cue-flip, không biết abstain). Money-shot: SLM đọc cue đúng, RAG chép sai.
+Leo thang 2 giai đoạn (PP4, xem docs/escalation-methods.md):
+  • /customer — chat hỗ trợ khách. Phân loại KHÓ/DỄ theo sub_cause:
+      - DỄ  → GĐ1 trả phiếu khách (lỗi + bước nhanh) + nút "Chưa được".
+              khách OK → dừng (TH1) · bấm "Chưa được" → tạo phiếu nội bộ (TH3).
+      - KHÓ/abstain → tạo phiếu nội bộ ngay (TH2).
+  • /services — hàng đợi phiếu lỗi cho nhân viên (thông tin khách, chẩn đoán,
+    bộ phận chịu trách nhiệm, email khách, sơ đồ mermaid + nút xử lý).
+
+LƯU Ý (mock): adapter hiện tại CHƯA xuất sub_cause/difficulty — hai trường này đang
+được BỊA (SUBCAUSE_DIFFICULTY + mock_subcause) để dựng giao diện; train lại theo PP4
+để model tự xuất. Mỗi phiếu nội bộ ghi 1 dòng outputs/demo/cases.jsonl.
 
 Env (không hardcode path máy cá nhân):
     HONDA_BASE      base model (mặc định Qwen/Qwen3.5-9B)
@@ -15,11 +23,14 @@ Nếu KHÔNG nạp được model (thiếu GPU/adapter) → chạy DEMO mode t�
 
 from __future__ import annotations
 
+import json
 import os
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from slm_coach.datagen.core import answer_for_complaint, assistant_content
 from slm_coach.eval.rag import RagBaseline
@@ -30,6 +41,15 @@ BASE = os.environ.get("HONDA_BASE", "Qwen/Qwen3.5-9B")
 ADAPTER = os.environ.get("HONDA_ADAPTER", "checkpoints/sft/best")
 FOUR_BIT = os.environ.get("HONDA_4BIT", "true").strip().lower() not in ("false", "0", "no")
 MAX_NEW_TOKENS = int(os.environ.get("HONDA_MAX_NEW_TOKENS", "640"))
+CASE_LOG = Path(os.environ.get("HONDA_CASE_LOG", "outputs/demo/cases.jsonl"))
+
+#: Nhãn thân thiện cho khách (Tab 1) — tên RC kỹ thuật → mô tả dễ hiểu.
+RC_LABEL = {
+    "TCU_OFFLINE": "Xe đang mất kết nối (TCU offline)",
+    "ENTITLEMENT_CACHE_STALE": "Ứng dụng hiển thị cũ (cache chưa cập nhật)",
+    "ELIGIBILITY_RULE_CONFLICT": "Xung đột điều kiện gói/khu vực (eligibility)",
+    "INSUFFICIENT_EVIDENCE": "Chưa đủ thông tin để kết luận",
+}
 
 SAMPLES = {
     "TCU offline": (
@@ -49,6 +69,95 @@ SAMPLES = {
     "Ambiguous (abstain)": "It just doesn't work. I paid for it and nothing happens.",
 }
 
+# ---------------------------------------------------------------------------
+# MOCK phân loại KHÓ/DỄ (PP4). Adapter hiện tại CHƯA xuất sub_cause/difficulty —
+# ở đây bịa để dựng giao diện; sau khi train lại (doc escalation-methods §1b) model
+# sẽ tự xuất và ta chỉ việc đọc `diagnosis.sub_cause`/`difficulty`.
+# ---------------------------------------------------------------------------
+SUBCAUSE_DIFFICULTY = {
+    "TCU_OFFLINE": {
+        "easy": [
+            "no_signal_garage",
+            "weak_signal_remote",
+            "tcu_asleep",
+            "tcu_firmware_hang",
+            "low_12v_battery",
+            "carrier_outage",
+        ],
+        "hard": ["tcu_hardware_fault"],
+    },
+    "ENTITLEMENT_CACHE_STALE": {
+        "easy": [
+            "app_client_cache",
+            "multi_device_sync_lag",
+            "ccs_server_cache_ttl",
+            "cdn_edge_cache",
+            "invalidation_missed",
+        ],
+        "hard": [],
+    },
+    "ELIGIBILITY_RULE_CONFLICT": {
+        "easy": [],
+        "hard": [
+            "region_not_in_matrix",
+            "trim_not_in_matrix",
+            "plan_tier_not_enabled",
+            "matrix_stale_new_model_year",
+            "rule_misconfig_bug",
+            "promo_bundle_edge",
+        ],
+    },
+}
+
+#: Cue → sub_cause (mock đoán để demo; model sẽ xuất thật sau khi train lại).
+_SUBCAUSE_CUES = [
+    ("TCU_OFFLINE", "no_signal_garage", ["garage", "underground", "basement", "no signal"]),
+    ("TCU_OFFLINE", "weak_signal_remote", ["rural", "weak signal", "remote area", "countryside"]),
+    ("TCU_OFFLINE", "tcu_asleep", ["hasn't been driven", "sitting", "for weeks", "not driven"]),
+    ("TCU_OFFLINE", "low_12v_battery", ["battery", "12v", "dead battery"]),
+    (
+        "ENTITLEMENT_CACHE_STALE",
+        "app_client_cache",
+        ["website but the app", "app shows", "reinstall", "log out", "sign out"],
+    ),
+    (
+        "ENTITLEMENT_CACHE_STALE",
+        "multi_device_sync_lag",
+        ["another phone", "two devices", "other device"],
+    ),
+    (
+        "ELIGIBILITY_RULE_CONFLICT",
+        "region_not_in_matrix",
+        ["region", "us-west", "us-east", "europe"],
+    ),
+    ("ELIGIBILITY_RULE_CONFLICT", "trim_not_in_matrix", ["touring", "trim", "ex-l", "sport"]),
+]
+
+
+def mock_subcause(rc: str, complaint: str) -> str | None:
+    """Đoán sub_cause (MOCK) từ RC + cue trong lời than. Fallback = sub_cause đầu của RC."""
+    if rc not in SUBCAUSE_DIFFICULTY:
+        return None
+    low = (complaint or "").lower()
+    for r, sc, kws in _SUBCAUSE_CUES:
+        if r == rc and any(k in low for k in kws):
+            return sc
+    d = SUBCAUSE_DIFFICULTY[rc]
+    pool = d["easy"] or d["hard"]
+    return pool[0] if pool else None
+
+
+def difficulty_of(rc: str, sub_cause: str | None) -> str:
+    """'easy' | 'hard' | 'abstain' theo bảng sub_cause (doc §1b)."""
+    if rc == "INSUFFICIENT_EVIDENCE" or not sub_cause:
+        return "abstain"
+    d = SUBCAUSE_DIFFICULTY.get(rc, {})
+    if sub_cause in d.get("easy", []):
+        return "easy"
+    if sub_cause in d.get("hard", []):
+        return "hard"
+    return "abstain"
+
 
 @st.cache_resource
 def load_model() -> tuple[object, object] | None:
@@ -58,15 +167,27 @@ def load_model() -> tuple[object, object] | None:
         from peft import PeftModel
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
+        # TF32 cho matmul → nhanh hơn, không ảnh hưởng chất lượng ở mức demo.
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
         if FOUR_BIT:
             bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
-            base = AutoModelForCausalLM.from_pretrained(BASE, quantization_config=bnb, device_map="auto")
+            base = AutoModelForCausalLM.from_pretrained(
+                BASE, quantization_config=bnb, device_map="auto"
+            )
         else:
-            base = AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=torch.bfloat16, device_map="auto")
+            base = AutoModelForCausalLM.from_pretrained(
+                BASE, torch_dtype=torch.bfloat16, device_map="auto"
+            )
         adapter = Path(ADAPTER)
         if adapter.exists():
             model = PeftModel.from_pretrained(base, str(adapter)).eval()
             tok = AutoTokenizer.from_pretrained(str(adapter))
+            # Gộp LoRA vào base khi chạy bf16 → bỏ dispatch per-layer của PEFT lúc decode
+            # (~1.85x nhanh hơn, ~38 tok/s thay vì ~21). QLoRA 4-bit không merge được nên bỏ qua.
+            if not FOUR_BIT:
+                model = model.merge_and_unload().eval()
         else:
             model, tok = base.eval(), AutoTokenizer.from_pretrained(BASE)
         return model, tok
@@ -85,110 +206,459 @@ def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str,
     import torch
 
     model, tok = loaded
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": complaint}]
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": complaint},
+    ]
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     enc = tok(prompt, return_tensors="pt").to(model.device)
     with torch.no_grad():
-        out = model.generate(**enc, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
-                             pad_token_id=tok.pad_token_id or tok.eos_token_id)
-    text = tok.decode(out[0][enc["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+        out = model.generate(
+            **enc,
+            max_new_tokens=MAX_NEW_TOKENS,
+            do_sample=False,
+            pad_token_id=tok.pad_token_id or tok.eos_token_id,
+        )
+    text = tok.decode(out[0][enc["input_ids"].shape[1] :], skip_special_tokens=True).strip()
     return text, time.perf_counter() - t0
 
 
-def render_slm(text: str) -> str | None:
-    """Render the SLM panel (think + differential + evidence + runbook fields + artifacts)."""
-    think, res = parse_output(text)
-    if res is None:
-        st.error("Could not parse a resolution package from the model output.")
-        st.code(text[:1500])
-        return None
+def render_customer_card(res: dict) -> None:
+    """Phiếu KHÁCH (GĐ1): lỗi dự đoán + các bước xử lý nhanh. Không confidence/differential."""
     diag = res.get("diagnosis", {})
     lead = diag.get("leading_root_cause", "?")
-    conf = diag.get("confidence")
-    st.markdown(f"### 🧠 Reasoning → **{lead}**  ·  confidence **{conf}**")
-    if think:
-        st.info(think)
-    st.markdown("**Differential**")
-    for d in diag.get("differential", []):
-        st.markdown(f"- `{d.get('rc')}` ({d.get('likelihood')}): {d.get('why')}")
-    cols = st.columns(2)
-    with cols[0]:
-        st.markdown("**Evidence in ticket** (cues the model read)")
-        for e in diag.get("evidence_in_ticket", []) or ["—"]:
-            st.markdown(f"- 🔎 {e}")
-    with cols[1]:
-        st.markdown("**To confirm** (human checks)")
-        for c in diag.get("to_confirm", []) or ["—"]:
-            st.markdown(f"- ☐ {c}")
+    label = RC_LABEL.get(lead, lead)
+    st.markdown(f"**🔧 Vấn đề của bạn: {label}**")
+    st.markdown(res.get("why_plain", "—"))
+    eta = res.get("eta_ttr")
+    if eta:
+        st.caption(f"⏱️ Dự kiến khắc phục: {eta}")
 
-    st.divider()
-    st.markdown(f"### 📋 Resolution — {res.get('runbook_id', '—')}")
-    b = st.columns(3)
-    b[0].metric("Owner", res.get("owner_team", "—"))
-    b[1].metric("Severity / Priority", f"{res.get('severity', '—')} / {res.get('priority', '—')}")
-    churn = res.get("churn_risk") or {}
-    b[2].metric("Churn risk", churn.get("level", "—"))
-    st.markdown(f"**ETA:** {res.get('eta_ttr', '—')}  ·  **Escalation:** {res.get('escalation', '—')}")
-    comp = res.get("compensation") or {}
-    if comp:
-        st.markdown(f"**Compensation:** {comp.get('offer', '—')} (proactive: {comp.get('proactive')})")
+    css = res.get("customer_self_service") or []
+    if css:
+        st.markdown("**✅ Các bước bạn thử nhé:**")
+        for s in css:
+            st.markdown(
+                f"- **Bước {s.get('tier', '?')}** "
+                f"({s.get('expected_time', '')}): {s.get('action', '')}"
+            )
+
+
+#: Trạng thái ticket → nhãn hiển thị.
+_STATUS = {"pending": "🟡 Chờ xử lý", "done": "🟢 Hoàn thành"}
+
+#: Mock khách hàng (dữ liệu GIẢ cho demo — model closed-book không có thông tin khách thật).
+MOCK_CUSTOMERS = [
+    {
+        "name": "Nguyễn Văn An",
+        "company": "Cty Sao Việt",
+        "vehicle": "Honda CR-V Touring 2025",
+        "vin": "1HGRW2H8XNL000123",
+        "region": "US-West",
+    },
+    {
+        "name": "Trần Thị Bình",
+        "company": "Khách cá nhân",
+        "vehicle": "Honda Accord 2024",
+        "vin": "1HGCV1F3XLA004567",
+        "region": "US-East",
+    },
+    {
+        "name": "Lê Hoàng Cường",
+        "company": "Cty Minh Long",
+        "vehicle": "Honda Civic 2025",
+        "vin": "2HKRS4H7XPH008910",
+        "region": "US-Central",
+    },
+    {
+        "name": "Phạm Thu Dung",
+        "company": "Khách cá nhân",
+        "vehicle": "Honda Pilot 2024",
+        "vin": "5FNYF6H5XMB011213",
+        "region": "EU-West",
+    },
+]
+
+
+def _mock_customer(idx: int) -> dict:
+    """Chọn hồ sơ khách giả ổn định theo số thứ tự ticket (deterministic)."""
+    return MOCK_CUSTOMERS[idx % len(MOCK_CUSTOMERS)]
+
+
+def load_tickets() -> list[dict]:
+    """Đọc toàn bộ ticket từ cases.jsonl (mỗi dòng 1 ticket)."""
+    if not CASE_LOG.exists():
+        return []
+    rows = []
+    for line in CASE_LOG.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def save_tickets(rows: list[dict]) -> None:
+    """Ghi đè toàn bộ ticket (dùng khi cập nhật trạng thái/override)."""
+    try:
+        CASE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with CASE_LOG.open("w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    except OSError as exc:  # noqa: BLE001 - lỗi ghi không được làm hỏng demo
+        st.warning(f"Không ghi được ticket log ({type(exc).__name__}: {exc}).")
+
+
+def update_ticket(ticket_id: str, **changes) -> None:
+    """Cập nhật 1 ticket theo id rồi lưu lại file."""
+    rows = load_tickets()
+    for r in rows:
+        if r.get("ticket_id") == ticket_id:
+            r.update(changes)
+            break
+    save_tickets(rows)
+
+
+def log_case(result: dict) -> str:
+    """Tạo 1 ticket phiếu lỗi từ ca chẩn đoán, ghi vào cases.jsonl. Trả về ticket_id."""
+    res = result["res"] or {}
+    diag = res.get("diagnosis", {})
     arts = res.get("artifacts", {}) or {}
-    tabs = st.tabs(["RCA", "Work order", "Customer email", "Diagram"])
-    tabs[0].markdown(arts.get("rca_md", "—"))
-    tabs[1].markdown(arts.get("work_order_md", "—"))
-    tabs[2].markdown(arts.get("customer_email", "—"))
-    tabs[3].code(arts.get("diagram_mermaid", "—"))
-    return lead
+    rag = result["rag"]
+    existing = load_tickets()
+    n = len(existing) + 1
+    row = {
+        "ticket_id": f"HG-{n:04d}",
+        "ts": datetime.now(UTC).isoformat(),
+        "status": "pending",  # pending | done
+        "override_rc": None,  # RC nhân viên ghi đè (nếu model sai)
+        "mode": "DEMO" if result["demo"] else "SLM",
+        "base": BASE,
+        "adapter": ADAPTER,
+        "customer": _mock_customer(n - 1),
+        "complaint": result["complaint"],
+        "think": result["think"],
+        "root_cause": diag.get("leading_root_cause"),
+        "confidence": diag.get("confidence"),
+        "sub_cause": result.get("sub_cause"),  # MOCK (model xuất sau khi train lại)
+        "difficulty": result.get("difficulty"),  # easy | hard | abstain
+        "origin": result.get("origin", "direct"),  # direct (TH2) | escalated (TH3)
+        "runbook_id": res.get("runbook_id"),
+        "owner_team": res.get("owner_team"),  # bộ phận chịu trách nhiệm xác nhận lỗi
+        "support_contact": res.get("support_contact"),
+        "differential": diag.get("differential", []),
+        "evidence_in_ticket": diag.get("evidence_in_ticket", []),
+        "to_confirm": diag.get("to_confirm", []),
+        "customer_email": arts.get("customer_email"),
+        "diagram_mermaid": arts.get("diagram_mermaid"),
+        "parsed_ok": result["res"] is not None,
+        "rag_root_cause": rag.get("leading_root_cause"),
+        "rag_similarity": rag.get("similarity"),
+        "latency_s": round(result["latency"], 3),
+        "raw_output": result["text"],
+    }
+    existing.append(row)
+    save_tickets(existing)
+    return row["ticket_id"]
 
 
-def render_rag(complaint: str, slm_rc: str | None) -> None:
-    """Render the RAG baseline panel (copy nearest ticket) + a disagreement callout."""
-    pred = RagBaseline().predict(complaint)
-    rc = pred["leading_root_cause"]
-    st.markdown(f"### 🔁 RAG → **{rc}**  ·  sim **{pred['similarity']}**")
-    st.caption(f"Copied resolution from incident {pred['retrieved_incident']}")
-    st.markdown(f"> _{pred['retrieved_complaint']}_")
-    st.markdown(f"**Runbook:** {pred['runbook_id']}  ·  **Owner:** {pred['owner_team']}")
-    if slm_rc and rc != slm_rc:
-        st.error(
-            f"⚠️ RAG disagrees with the SLM (RAG={rc} vs SLM={slm_rc}). RAG matched a "
-            "surface-similar ticket and missed the distinguishing cue."
+def render_mermaid(code: str, height: int = 380) -> None:
+    """Vẽ sơ đồ mermaid thật (nhúng mermaid.js từ CDN, set qua textContent để chống injection)."""
+    payload = json.dumps(code or "")
+    doc = f"""
+    <div id="mmd" class="mermaid" style="text-align:center;font-family:sans-serif"></div>
+    <script type="module">
+      import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+      const el = document.getElementById('mmd');
+      el.textContent = {payload};
+      mermaid.initialize({{ startOnLoad: false, securityLevel: 'loose' }});
+      try {{ await mermaid.run({{ nodes: [el] }}); }}
+      catch (e) {{ el.innerHTML = '<pre style="color:#b00">' + (e?.message || e) + '</pre>'; }}
+    </script>
+    """
+    components.html(doc, height=height, scrolling=True)
+
+
+def render_internal_queue() -> None:
+    """Tab NỘI BỘ = hàng đợi phiếu lỗi (trái: danh sách ticket · phải: chi tiết)."""
+    tickets = load_tickets()
+    if not tickets:
+        st.info(
+            "Chưa có phiếu lỗi nào. Ticket được tạo từ tab **Khách hàng** khi ca **khó** "
+            "(chuyển nội bộ ngay) hoặc khi khách bấm **“Chưa được”** (leo thang)."
         )
+        return
+    tickets = list(reversed(tickets))  # mới nhất lên đầu
+    sel_id = st.session_state.get("sel_ticket") or tickets[0]["ticket_id"]
+
+    left, right = st.columns([1, 2], gap="medium")
+    with left:
+        st.markdown("**📥 Hàng đợi phiếu lỗi**")
+        for t in tickets:
+            rc = t.get("override_rc") or t.get("root_cause") or "?"
+            tag = f"{rc} – {t.get('runbook_id') or '—'}"
+            is_sel = t["ticket_id"] == sel_id
+            status = _STATUS.get(t.get("status", "pending"), t.get("status", "—"))
+            with st.container(border=True):  # mỗi ticket là 1 khối riêng
+                if st.button(
+                    tag,
+                    key=f"tk_{t['ticket_id']}",
+                    use_container_width=True,
+                    type="primary" if is_sel else "secondary",
+                ):
+                    st.session_state["sel_ticket"] = t["ticket_id"]
+                st.caption(f"{status} · {t['ticket_id']} · {t.get('ts', '')[:16]}")
+                st.caption(f"💬 {t.get('complaint', '')[:55]}…")
+
+    ticket = next((t for t in tickets if t["ticket_id"] == sel_id), tickets[0])
+    with right:
+        _render_ticket_detail(ticket)
+
+
+def _render_ticket_detail(t: dict) -> None:
+    """Phiếu lỗi bên phải: thông tin khách, ticket, chẩn đoán, to_confirm, email, mermaid, nút."""
+    cust = t.get("customer") or {}
+    rc = t.get("root_cause") or "?"
+    eff_rc = t.get("override_rc") or rc
+    status = _STATUS.get(t.get("status", "pending"), "")
+    st.markdown(f"### 🎫 Phiếu lỗi {t['ticket_id']} — {status}")
+
+    # --- Khối: Thông tin khách ---
+    with st.container(border=True):
+        st.markdown("**👤 Thông tin khách** _(dữ liệu mock cho demo)_")
+        c = st.columns(2)
+        c[0].markdown(
+            f"- **Tên:** {cust.get('name', '—')}\n"
+            f"- **Công ty:** {cust.get('company', '—')}\n"
+            f"- **Khu vực:** {cust.get('region', '—')}"
+        )
+        c[1].markdown(
+            f"- **Xe:** {cust.get('vehicle', '—')}\n"
+            f"- **VIN:** `{cust.get('vin', '—')}`\n"
+            f"- **Thời gian:** {t.get('ts', '')[:16]}"
+        )
+
+    # --- Khối: Ticket khiếu nại ---
+    with st.container(border=True):
+        st.markdown("**📩 Ticket khiếu nại**")
+        st.info(t.get("complaint", "—"))
+
+    # --- Khối: Chẩn đoán AI + prediction ---
+    with st.container(border=True):
+        st.markdown(f"**🧠 Chẩn đoán của AI → {eff_rc}  ·  confidence {t.get('confidence')}**")
+        if t.get("override_rc"):
+            st.caption(f"✏️ Nhân viên đã ghi đè: {rc} → {t['override_rc']}")
+        if t.get("think"):
+            st.info(t["think"])
+        st.markdown("**Prediction của model (differential)**")
+        for d in t.get("differential", []) or []:
+            st.markdown(f"- `{d.get('rc')}` ({d.get('likelihood')}): {d.get('why')}")
+
+    # --- Khối: Bộ phận chịu trách nhiệm xác nhận + to_confirm ---
+    with st.container(border=True):
+        st.markdown(f"**🏢 Bộ phận chịu trách nhiệm xác nhận lỗi: {t.get('owner_team') or '—'}**")
+        if t.get("support_contact"):
+            st.caption(f"Liên hệ: {t['support_contact']}")
+        st.markdown("Cần xác thực các mục dưới trước khi đóng ticket:")
+        for cf in t.get("to_confirm", []) or ["—"]:
+            st.markdown(f"- ☐ {cf}")
+
+    # --- Khối: Email cho khách ---
+    with st.container(border=True):
+        st.markdown("**📧 Email cho khách** _(bấm icon copy góc phải để gửi)_")
+        st.code(t.get("customer_email") or "—", language="markdown")
+
+    # --- Khối: Sơ đồ luồng sự cố ---
+    with st.container(border=True):
+        st.markdown("**🗺️ Sơ đồ luồng sự cố**")
+        mmd = t.get("diagram_mermaid")
+        if mmd:
+            render_mermaid(mmd)
+            with st.expander("</> Mã mermaid"):
+                st.code(mmd, language="mermaid")
+        else:
+            st.caption("—")
+
+    # --- Khối: Đối chứng RAG ---
+    with st.container(border=True):
+        with st.expander("🔁 Đối chứng RAG (foil)"):
+            st.markdown(f"RAG → **{t.get('rag_root_cause')}**  ·  sim {t.get('rag_similarity')}")
+            if t.get("rag_root_cause") and t.get("rag_root_cause") != eff_rc:
+                st.error("RAG lệch RC so với SLM — nó chép ticket bề mặt và bỏ sót cue phân biệt.")
+        st.caption(f"⚡ {t.get('latency_s', '—')}s · mode {t.get('mode', '—')} · closed-book")
+
+    # --- Khối: Nút hành động ---
+    with st.container(border=True):
+        _render_ticket_actions(t)
+
+
+def _render_ticket_actions(t: dict) -> None:
+    """Hàng nút hành động của phiếu lỗi: Đánh dấu hoàn thành · Sửa/ghi đè RC."""
+    tid = t["ticket_id"]
+    cols = st.columns(2)
+    if cols[0].button("✔️ Đánh dấu hoàn thành", key=f"dn_{tid}", use_container_width=True):
+        update_ticket(tid, status="done")
+        st.rerun()
+    with cols[1].popover("✏️ Sửa / ghi đè RC", use_container_width=True):
+        new_rc = st.selectbox("Chọn RC đúng:", list(RC_LABEL), key=f"ov_sel_{tid}")
+        if st.button("Lưu RC", key=f"ov_save_{tid}"):
+            update_ticket(tid, override_rc=new_rc)
+            st.rerun()
+
+    if t.get("override_rc"):
+        st.caption(f"✏️ Ghi đè → {t['override_rc']}")
+
+
+def _diagnose(complaint: str) -> dict:
+    """Chạy model 1 lần → dựng result + mock sub_cause/difficulty (dùng chung cho mọi TH)."""
+    loaded = load_model()
+    with st.spinner("Đang chẩn đoán… (SLM ~35s/câu; DEMO tức thì)"):
+        text, latency = generate(complaint, loaded)
+    think, res = parse_output(text)
+    rc = (res or {}).get("diagnosis", {}).get("leading_root_cause")
+    sub_cause = mock_subcause(rc, complaint) if rc else None
+    difficulty = difficulty_of(rc, sub_cause)
+    return {
+        "complaint": complaint,
+        "text": text,
+        "think": think,
+        "res": res,
+        "rag": RagBaseline().predict(complaint),
+        "latency": latency,
+        "demo": loaded is None,
+        "sub_cause": sub_cause,
+        "difficulty": difficulty,
+    }
+
+
+def _handle_complaint(complaint: str) -> None:
+    """Luồng PP4 (doc §1): phân loại → GĐ1 khách (dễ) hoặc chuyển nội bộ ngay (khó/abstain)."""
+    chat = st.session_state.setdefault("cust_chat", [])
+    chat.append({"role": "user", "text": complaint})
+    result = _diagnose(complaint)
+
+    if result["res"] is None:  # model trả output không parse được
+        chat.append(
+            {
+                "role": "assistant",
+                "kind": "text",
+                "text": "Xin lỗi, hệ thống chưa đọc được yêu cầu. "
+                "Chúng tôi sẽ chuyển nhân viên hỗ trợ.",
+            }
+        )
+        result["origin"] = "direct"
+        tid = log_case(result)
+        chat.append({"role": "assistant", "kind": "handoff", "ticket_id": tid})
+        return
+
+    diff = result["difficulty"]
+    if diff == "easy":  # GĐ1: trả khách + chờ phản hồi (TH1/TH3)
+        chat.append({"role": "assistant", "kind": "card", "res": result["res"]})
+        st.session_state["cust_active"] = result  # ca đang chờ khách phản hồi
+    else:  # khó/abstain → chuyển nội bộ ngay (TH2)
+        result["origin"] = "direct"
+        tid = log_case(result)
+        msg = (
+            "Cảm ơn bạn. Trường hợp này cần đội kỹ thuật kiểm tra phía hệ thống, "
+            "chúng tôi đã tạo phiếu và chuyển nhân viên hỗ trợ."
+        )
+        chat.append({"role": "assistant", "kind": "text", "text": msg})
+        chat.append({"role": "assistant", "kind": "handoff", "ticket_id": tid})
+
+
+def _resolve_ok() -> None:
+    """TH1: khách báo đã xử lý được → cảm ơn, KHÔNG tạo phiếu nội bộ."""
+    chat = st.session_state.setdefault("cust_chat", [])
+    chat.append(
+        {
+            "role": "assistant",
+            "kind": "text",
+            "text": "Tuyệt vời! Rất vui vì vấn đề đã được giải quyết. 🎉",
+        }
+    )
+    st.session_state["cust_active"] = None
+
+
+def _escalate() -> None:
+    """TH3: khách bấm 'Chưa được' → GĐ2 tạo phiếu nội bộ (leo thang)."""
+    chat = st.session_state.setdefault("cust_chat", [])
+    result = st.session_state.get("cust_active")
+    if result:
+        result["origin"] = "escalated"
+        tid = log_case(result)  # GĐ2 (mock từ cùng lõi; sau train PP4 sẽ là gen lượt 2 thật)
+        chat.append({"role": "assistant", "kind": "handoff", "ticket_id": tid})
+    st.session_state["cust_active"] = None
+
+
+def page_customer() -> None:
+    """Trang KHÁCH HÀNG (/customer) — chat như hỗ trợ Zalo (PP4)."""
+    st.title("💬 Hỗ trợ khách hàng Honda")
+    st.caption("Nhập vấn đề bạn gặp phải — trợ lý sẽ gợi ý cách xử lý nhanh.")
+
+    # nút ví dụ (điền nhanh lời than tiếng Anh cho demo)
+    ex = st.columns(len(SAMPLES))
+    for i, (label, sample) in enumerate(SAMPLES.items()):
+        if ex[i].button(label, key=f"ex_{i}", use_container_width=True):
+            _handle_complaint(sample)
+            st.rerun()
+
+    chat = st.session_state.setdefault("cust_chat", [])
+    for m in chat:
+        avatar = "🧑" if m["role"] == "user" else "🤖"
+        with st.chat_message(m["role"], avatar=avatar):
+            kind = m.get("kind")
+            if m["role"] == "user":
+                st.markdown(m["text"])
+            elif kind == "card":
+                render_customer_card(m["res"])
+            elif kind == "handoff":
+                st.markdown(
+                    f"✅ Đã tạo phiếu **{m['ticket_id']}** và chuyển nhân viên hỗ trợ. "
+                    "Bạn vui lòng đợi trong ít phút ạ."
+                )
+            else:
+                st.markdown(m.get("text", ""))
+
+    # ca dễ đang chờ phản hồi khách → 2 nút TH1 / TH3
+    if st.session_state.get("cust_active"):
+        st.divider()
+        st.markdown("**Các bước trên có giúp được bạn không?**")
+        c1, c2 = st.columns(2)
+        if c1.button("✅ Đã xử lý được", use_container_width=True):
+            _resolve_ok()
+            st.rerun()
+        if c2.button("❌ Chưa được — cần nhân viên", use_container_width=True):
+            _escalate()
+            st.rerun()
+
+    if prompt := st.chat_input("Nhập vấn đề của bạn…"):
+        _handle_complaint(prompt)
+        st.rerun()
+
+    if st.button("🗑️ Bắt đầu hội thoại mới"):
+        st.session_state["cust_chat"] = []
+        st.session_state["cust_active"] = None
+        st.rerun()
+
+
+def page_services() -> None:
+    """Trang NỘI BỘ (/services) — hàng đợi phiếu lỗi cho nhân viên."""
+    mode = "DEMO (ground truth)" if load_model() is None else f"SLM ({Path(ADAPTER).name})"
+    st.title("🔒 Honda Resolver — Nội bộ")
+    st.caption(
+        f"Hàng đợi phiếu lỗi (tạo từ tab Khách hàng).  ·  Mode: **{mode}**  ·  Base: `{BASE}`"
+    )
+    render_internal_queue()
 
 
 st.set_page_config(page_title="Honda Entitlement Resolver", page_icon="🚗", layout="wide")
-st.title("🚗 Honda Entitlement Resolver — SLM vs RAG")
-st.caption("Closed-book SLM reads the complaint's cues → root cause + runbook. Offline · <1.5s target.")
-
-loaded = load_model()
-mode = "DEMO (ground truth)" if loaded is None else f"SLM ({Path(ADAPTER).name})"
-st.caption(f"Mode: **{mode}**  ·  Base: `{BASE}`")
-
-cols = st.columns(len(SAMPLES))
-for i, (label, sample) in enumerate(SAMPLES.items()):
-    if cols[i].button(label, use_container_width=True):
-        st.session_state["complaint"] = sample
-
-complaint = st.text_area(
-    "Customer complaint (raw — no error code, no logs):",
-    value=st.session_state.get("complaint", SAMPLES["TCU offline"]),
-    height=120,
+_nav = st.navigation(
+    [
+        st.Page(page_customer, title="Khách hàng", icon="💬", url_path="customer", default=True),
+        st.Page(page_services, title="Nội bộ", icon="🔒", url_path="services"),
+    ]
 )
-
-if st.button("Diagnose", type="primary"):
-    text, latency = generate(complaint, loaded)
-    left, right = st.columns(2)
-    with left:
-        st.subheader("SLM (closed-book)")
-        slm_rc = render_slm(text)
-        st.caption(f"⚡ {latency:.2f}s · offline · closed-book")
-    with right:
-        st.subheader("RAG baseline (foil)")
-        render_rag(complaint, slm_rc)
-
-st.divider()
-st.caption(
-    "Honesty: the SLM reasons only from cues in the complaint — it never invents telemetry "
-    "(no timestamps, no 'record found'); when there is no distinguishing cue it abstains and "
-    "routes to a human. Prototype on synthetic data; productionize on real Honda data (PM2.0)."
-)
+_nav.run()
