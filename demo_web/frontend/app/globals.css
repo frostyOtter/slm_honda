@@ -1,0 +1,122 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Design system Honda — token màu/nền/bóng. Đổi theme = đổi biến (không cần dark: ở component).
+   Ưu tiên: prefers-color-scheme (OS) → ghi đè cứng bằng [data-theme] khi người dùng bấm nút. */
+:root {
+  --h-accent: #1e3a8a;
+  --h-accent-strong: #16296b;
+  --h-accent-soft: rgba(30, 58, 138, 0.1);
+  --h-surface: #ffffff;
+  --h-surface-2: #f1f3f6;
+  --h-border: #e4e7ec;
+  --h-border-strong: #d3d8e0;
+  --h-text: #14161a;
+  --h-muted: #646b78;
+  --h-faint: #98a2b3;
+  --h-ok: #17803d;
+  --h-ok-soft: rgba(23, 128, 61, 0.12);
+  --h-warn: #b26a00;
+  --h-warn-soft: rgba(178, 106, 0, 0.12);
+  --h-info: #2f6fed;
+  --h-info-soft: rgba(47, 111, 237, 0.12);
+  --h-bg: #f7f8fa;
+  --h-shadow: 0 1px 2px rgba(20, 22, 26, 0.05), 0 8px 24px rgba(20, 22, 26, 0.06);
+  --h-shadow-lg: 0 12px 40px rgba(20, 22, 26, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --h-accent: #6c8fef;
+    --h-accent-strong: #8aa8f5;
+    --h-accent-soft: rgba(108, 143, 239, 0.16);
+    --h-surface: #16181d;
+    --h-surface-2: #1e2127;
+    --h-border: #282b32;
+    --h-border-strong: #363a43;
+    --h-text: #eceef1;
+    --h-muted: #9ba2ae;
+    --h-faint: #6d7480;
+    --h-ok: #3fbf6b;
+    --h-ok-soft: rgba(63, 191, 107, 0.15);
+    --h-warn: #e0952b;
+    --h-warn-soft: rgba(224, 149, 43, 0.15);
+    --h-info: #5a8df5;
+    --h-info-soft: rgba(90, 141, 245, 0.15);
+    --h-bg: #0d0e11;
+    --h-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.35);
+    --h-shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* Nút toggle ghi đè media query theo cả 2 chiều. */
+:root[data-theme="light"] {
+  --h-accent: #1e3a8a;
+  --h-accent-strong: #16296b;
+  --h-accent-soft: rgba(30, 58, 138, 0.1);
+  --h-surface: #ffffff;
+  --h-surface-2: #f1f3f6;
+  --h-border: #e4e7ec;
+  --h-border-strong: #d3d8e0;
+  --h-text: #14161a;
+  --h-muted: #646b78;
+  --h-faint: #98a2b3;
+  --h-ok: #17803d;
+  --h-ok-soft: rgba(23, 128, 61, 0.12);
+  --h-warn: #b26a00;
+  --h-warn-soft: rgba(178, 106, 0, 0.12);
+  --h-info: #2f6fed;
+  --h-info-soft: rgba(47, 111, 237, 0.12);
+  --h-bg: #f7f8fa;
+  --h-shadow: 0 1px 2px rgba(20, 22, 26, 0.05), 0 8px 24px rgba(20, 22, 26, 0.06);
+  --h-shadow-lg: 0 12px 40px rgba(20, 22, 26, 0.14);
+}
+:root[data-theme="dark"] {
+  --h-accent: #6c8fef;
+  --h-accent-strong: #8aa8f5;
+  --h-accent-soft: rgba(108, 143, 239, 0.16);
+  --h-surface: #16181d;
+  --h-surface-2: #1e2127;
+  --h-border: #282b32;
+  --h-border-strong: #363a43;
+  --h-text: #eceef1;
+  --h-muted: #9ba2ae;
+  --h-faint: #6d7480;
+  --h-ok: #3fbf6b;
+  --h-ok-soft: rgba(63, 191, 107, 0.15);
+  --h-warn: #e0952b;
+  --h-warn-soft: rgba(224, 149, 43, 0.15);
+  --h-info: #5a8df5;
+  --h-info-soft: rgba(90, 141, 245, 0.15);
+  --h-bg: #0d0e11;
+  --h-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.35);
+  --h-shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+
+html,
+body {
+  padding: 0;
+  margin: 0;
+  background: var(--h-bg);
+  color: var(--h-text);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Clamp 2 dòng cho bong bóng khiếu nại trong hàng đợi. */
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

@@ -77,12 +77,14 @@ AWQ cần extra `export` + GPU.
 uv run python scripts/compare_models.py --eval-root outputs/eval --out outputs/eval/leaderboard.md
 ```
 
-## 8. Demo + RAG baseline
+## 8. Demo web app (Next.js + FastAPI) + RAG baseline
 ```bash
 uv run python scripts/rag_baseline.py --gold data/gold/gold_test.jsonl        # foil: thấp hơn, không abstain
-HONDA_ADAPTER=checkpoints/dpo_qwen/best uv run streamlit run app.py            # split-screen SLM vs RAG
+./run_demo.sh                                                                  # backend + frontend → http://localhost:18100
 ```
-Thiếu adapter/GPU → app tự chạy DEMO mode từ ground truth (vẫn trung thực) để chụp hình offline.
+`run_demo.sh` chạy FastAPI backend (127.0.0.1:17071) + Next.js frontend (proxy `/api`). Trang
+`/customer` (chat) và `/services` (hàng đợi phiếu). Đặt `HONDA_DEMO=true` → DEMO mode từ ground
+truth (thiếu adapter/GPU, vẫn trung thực) để chụp hình offline. Test backend: `uv run pytest demo_web`.
 
 ## Train cả 4 base một vòng
 ```bash

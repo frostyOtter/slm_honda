@@ -108,13 +108,20 @@ uv run python scripts/export_model.py --checkpoint checkpoints/dpo_qwen/best --f
 uv run python scripts/compare_models.py --eval-root outputs/eval --out outputs/eval/leaderboard.md
 ```
 
-### 8 — Demo + RAG baseline (the money shot)
+### 8 — Demo web app (Next.js + FastAPI, the money shot)
 ```bash
 uv run python scripts/rag_baseline.py --gold data/gold/gold_test.jsonl   # cue-blind foil (lower accuracy, can't abstain)
-HONDA_ADAPTER=checkpoints/dpo_qwen/best uv run streamlit run app.py       # split-screen SLM vs RAG
+./run_demo.sh                     # 1 lệnh: backend FastAPI + frontend Next.js → http://localhost:18100
 ```
-The demo runs in **DEMO mode from ground truth** if no adapter/GPU is present, so it works offline for
-screenshots.
+`run_demo.sh` khởi động **FastAPI backend** (127.0.0.1:17071, tái dùng lõi `slm_coach`) và **frontend
+Next.js** (proxy `/api/*` sang backend). Hai trang: `/customer` (chat hỗ trợ) và `/services` (hàng đợi
+phiếu nội bộ). Chạy tay khi phát triển:
+```bash
+uv run uvicorn demo_web.backend.app:app --host 127.0.0.1 --port 17071          # backend
+cd demo_web/frontend && npm install && npm run dev                             # frontend (cổng 3000)
+```
+Đặt `HONDA_DEMO=true` để chạy **DEMO mode from ground truth** (không cần adapter/GPU) — hoạt động
+offline cho ảnh chụp. Test backend: `uv run pytest demo_web`.
 
 ---
 
@@ -144,7 +151,10 @@ src/slm_coach/
   reporting/        run_facts + training_log/summary + per-mode/eval tables · charts (loss/lr/grad_norm/per-mode)
 scripts/            gen_sft · gen_dpo · gen_eval · validate_data · split_holdout · train_sft · train_align
                     evaluate · export_model · compare_models (leaderboard) · compare_pair (head-to-head) · rag_baseline
-app.py              Streamlit demo (split-screen SLM vs RAG)
+demo_web/           Demo web app (tầng demo, KHÔNG phải inference-runtime của sản phẩm)
+  backend/          FastAPI: constants · tickets · diagnosis (tái dùng slm_coach) · schemas · app (routes /api)
+  frontend/         Next.js + TypeScript + Tailwind: app/{customer,services} · components · lib/{api,types}
+run_demo.sh         Khởi động backend + frontend (1 lệnh)
 ```
 
 ## Conventions

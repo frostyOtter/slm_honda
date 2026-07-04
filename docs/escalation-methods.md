@@ -1,6 +1,9 @@
 # Leo thang 2 giai đoạn (1-of-2): các phương pháp đề xuất
 
-
+> **Lưu ý (cập nhật):** demo đã chuyển từ Streamlit (`app.py`, đã xóa) sang **Next.js + FastAPI**
+> trong `demo_web/`. Các tham chiếu `app.py`/`coach_app.py`/`st.session_state` dưới đây là **thiết kế
+> lịch sử**; cài đặt tương ứng nay nằm ở `demo_web/backend/` (luồng PP4: `diagnosis.py` + routes trong
+> `app.py`) và `demo_web/frontend/app/customer/page.tsx` (lịch sử hội thoại giữ ở React state).
 
 ## 3 trường hợp cần xử lý
 

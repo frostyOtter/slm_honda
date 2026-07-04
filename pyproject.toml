@@ -22,7 +22,9 @@ dependencies = [
     "transformers>=5.12,<6",   # Qwen3.5 (model_type qwen3_5) needs native support added in 5.x
     "datasets>=3.0,<5",
     "tenacity>=8.3",
-    "streamlit>=1.58.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
@@ -118,6 +120,7 @@ ignore = ["D203", "D213", "UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
+"**/tests/**" = ["D"]
 # B008: Typer *requires* `typer.Option(...)` in argument defaults — not a real bug here.
 "scripts/**" = ["D104", "B008"]
 
