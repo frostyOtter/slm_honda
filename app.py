@@ -23,6 +23,7 @@ Nếu KHÔNG nạp được model (thiếu GPU/adapter) → chạy DEMO mode t�
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import time
@@ -392,30 +393,59 @@ def render_internal_queue() -> None:
         )
         return
     tickets = list(reversed(tickets))  # mới nhất lên đầu
-    sel_id = st.session_state.get("sel_ticket") or tickets[0]["ticket_id"]
+    sel_id = st.session_state.get("sel_ticket")  # None khi vừa vào → chưa hiện phiếu nào
 
     left, right = st.columns([1, 2], gap="medium")
     with left:
         st.markdown("**📥 Hàng đợi phiếu lỗi**")
         for t in tickets:
+            cust = t.get("customer") or {}
+            name = html.escape(cust.get("name") or "Khách Zalo")
             rc = t.get("override_rc") or t.get("root_cause") or "?"
-            tag = f"{rc} – {t.get('runbook_id') or '—'}"
+            tag = html.escape(f"{rc} · {t.get('runbook_id') or '—'}")
             is_sel = t["ticket_id"] == sel_id
             status = _STATUS.get(t.get("status", "pending"), t.get("status", "—"))
-            with st.container(border=True):  # mỗi ticket là 1 khối riêng
+            ts = t.get("ts", "") or ""
+            when = f"{ts[8:10]}/{ts[5:7]} {ts[11:16]}" if len(ts) >= 16 else ts
+            msg = html.escape((t.get("complaint", "") or "").strip())
+            with st.container(border=True):  # mỗi ticket = 1 thẻ tin nhắn (kiểu Zalo)
+                # đầu thẻ: tên khách + thời gian
+                st.markdown(
+                    "<div style='display:flex;justify-content:space-between;align-items:center'>"
+                    f"<span style='font-weight:600'>💬 {name}</span>"
+                    f"<span style='color:#98a2b3;font-size:.78rem'>{when}</span></div>",
+                    unsafe_allow_html=True,
+                )
+                # bong bóng nội dung khiếu nại
+                st.markdown(
+                    "<div style='background:#eef4ff;border-radius:10px;padding:8px 12px;"
+                    f"margin:6px 0;font-size:.88rem;line-height:1.4;color:#1d2939'>{msg}</div>",
+                    unsafe_allow_html=True,
+                )
+                # chip trạng thái + RC/runbook
+                st.markdown(
+                    "<div style='display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px'>"
+                    "<span style='background:#eaf0ff;color:#2f6fed;border-radius:6px;"
+                    f"padding:2px 8px;font-size:.72rem;font-weight:600'>{status}</span>"
+                    "<span style='background:#f2f4f7;color:#475467;border-radius:6px;"
+                    f"padding:2px 8px;font-size:.72rem'>{tag}</span></div>",
+                    unsafe_allow_html=True,
+                )
+                # nút chọn phiếu
                 if st.button(
-                    tag,
+                    "✓ Đang xem" if is_sel else "Xem phiếu →",
                     key=f"tk_{t['ticket_id']}",
                     use_container_width=True,
                     type="primary" if is_sel else "secondary",
                 ):
                     st.session_state["sel_ticket"] = t["ticket_id"]
-                st.caption(f"{status} · {t['ticket_id']} · {t.get('ts', '')[:16]}")
-                st.caption(f"💬 {t.get('complaint', '')[:55]}…")
 
-    ticket = next((t for t in tickets if t["ticket_id"] == sel_id), tickets[0])
+    ticket = next((t for t in tickets if t["ticket_id"] == sel_id), None)
     with right:
-        _render_ticket_detail(ticket)
+        if ticket is None:
+            st.info("👈 Chọn một phiếu lỗi trong hàng đợi để xem chi tiết.")
+        else:
+            _render_ticket_detail(ticket)
 
 
 def _render_ticket_detail(t: dict) -> None:
@@ -471,23 +501,8 @@ def _render_ticket_detail(t: dict) -> None:
         st.markdown("**📧 Email cho khách** _(bấm icon copy góc phải để gửi)_")
         st.code(t.get("customer_email") or "—", language="markdown")
 
-    # --- Khối: Sơ đồ luồng sự cố ---
+    # --- Khối: Metadata (latency) ---
     with st.container(border=True):
-        st.markdown("**🗺️ Sơ đồ luồng sự cố**")
-        mmd = t.get("diagram_mermaid")
-        if mmd:
-            render_mermaid(mmd)
-            with st.expander("</> Mã mermaid"):
-                st.code(mmd, language="mermaid")
-        else:
-            st.caption("—")
-
-    # --- Khối: Đối chứng RAG ---
-    with st.container(border=True):
-        with st.expander("🔁 Đối chứng RAG (foil)"):
-            st.markdown(f"RAG → **{t.get('rag_root_cause')}**  ·  sim {t.get('rag_similarity')}")
-            if t.get("rag_root_cause") and t.get("rag_root_cause") != eff_rc:
-                st.error("RAG lệch RC so với SLM — nó chép ticket bề mặt và bỏ sót cue phân biệt.")
         st.caption(f"⚡ {t.get('latency_s', '—')}s · mode {t.get('mode', '—')} · closed-book")
 
     # --- Khối: Nút hành động ---
@@ -537,7 +552,6 @@ def _diagnose(complaint: str) -> dict:
 def _handle_complaint(complaint: str) -> None:
     """Luồng PP4 (doc §1): phân loại → GĐ1 khách (dễ) hoặc chuyển nội bộ ngay (khó/abstain)."""
     chat = st.session_state.setdefault("cust_chat", [])
-    chat.append({"role": "user", "text": complaint})
     result = _diagnose(complaint)
 
     if result["res"] is None:  # model trả output không parse được
@@ -593,17 +607,41 @@ def _escalate() -> None:
     st.session_state["cust_active"] = None
 
 
+#: Câu chào trợ lý gửi khi khách bấm "Bắt đầu".
+GREETING = (
+    "Xin chào 👋 Tôi là **trợ lý hỗ trợ Honda**, chuyên xử lý các vấn đề về "
+    "gói dịch vụ, kết nối và quyền lợi trên Honda Pay/App. "
+    "Bạn cho tôi biết vấn đề mình đang gặp nhé!"
+)
+
+
 def page_customer() -> None:
     """Trang KHÁCH HÀNG (/customer) — chat như hỗ trợ Zalo (PP4)."""
-    st.title("💬 Hỗ trợ khách hàng Honda")
-    st.caption("Nhập vấn đề bạn gặp phải — trợ lý sẽ gợi ý cách xử lý nhanh.")
+    hdr, rst = st.columns([0.78, 0.22], vertical_alignment="center")
+    with hdr:
+        st.title("💬 Hỗ trợ khách hàng Honda")
+        st.caption("Nhập vấn đề bạn gặp phải — trợ lý sẽ gợi ý cách xử lý nhanh.")
+    # nút reset ở góc trên bên phải (chỉ khi đã bắt đầu hội thoại)
+    if st.session_state.get("cust_started"):
+        with rst:
+            if st.button("🗑️ Hội thoại mới", use_container_width=True):
+                st.session_state["cust_chat"] = [
+                    {"role": "assistant", "kind": "text", "text": GREETING}
+                ]
+                st.session_state["cust_active"] = None
+                st.rerun()
 
-    # nút ví dụ (điền nhanh lời than tiếng Anh cho demo)
-    ex = st.columns(len(SAMPLES))
-    for i, (label, sample) in enumerate(SAMPLES.items()):
-        if ex[i].button(label, key=f"ex_{i}", use_container_width=True):
-            _handle_complaint(sample)
+    # Màn hình chào: chưa bắt đầu → chỉ hiện nút "Bắt đầu"
+    if not st.session_state.get("cust_started"):
+        st.info("Nhấn **Bắt đầu** để trò chuyện với trợ lý hỗ trợ Honda.")
+        if st.button("▶️ Bắt đầu", type="primary", use_container_width=True):
+            st.session_state["cust_started"] = True
+            st.session_state["cust_chat"] = [
+                {"role": "assistant", "kind": "text", "text": GREETING}
+            ]
+            st.session_state["cust_active"] = None
             st.rerun()
+        return
 
     chat = st.session_state.setdefault("cust_chat", [])
     for m in chat:
@@ -622,6 +660,12 @@ def page_customer() -> None:
             else:
                 st.markdown(m.get("text", ""))
 
+    # có câu vừa gửi đang chờ chẩn đoán → chạy model ở đây (spinner hiện NGAY dưới câu khách)
+    pending = st.session_state.pop("pending_complaint", None)
+    if pending is not None:
+        _handle_complaint(pending)
+        st.rerun()
+
     # ca dễ đang chờ phản hồi khách → 2 nút TH1 / TH3
     if st.session_state.get("cust_active"):
         st.divider()
@@ -635,12 +679,8 @@ def page_customer() -> None:
             st.rerun()
 
     if prompt := st.chat_input("Nhập vấn đề của bạn…"):
-        _handle_complaint(prompt)
-        st.rerun()
-
-    if st.button("🗑️ Bắt đầu hội thoại mới"):
-        st.session_state["cust_chat"] = []
-        st.session_state["cust_active"] = None
+        chat.append({"role": "user", "text": prompt})  # hiện câu khách ngay
+        st.session_state["pending_complaint"] = prompt  # chẩn đoán ở lần rerun sau
         st.rerun()
 
 
@@ -655,6 +695,43 @@ def page_services() -> None:
 
 
 st.set_page_config(page_title="Honda Entitlement Resolver", page_icon="🚗", layout="wide")
+
+#: Hiệu ứng trỏ chuột / nhấp chuột cho các khối bo viền và nút bấm.
+st.markdown(
+    """
+    <style>
+    /* Khối bo viền (st.container(border=True)) — nâng nhẹ + đổ bóng khi rê chuột */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 12px;
+        transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:hover {
+        border-color: #2f6fed !important;
+        box-shadow: 0 6px 18px rgba(47,111,237,.18);
+        transform: translateY(-2px);
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:active {
+        transform: translateY(0) scale(.997);
+        box-shadow: 0 2px 8px rgba(47,111,237,.14);
+    }
+    /* Nút bấm — nhích lên khi hover, lún xuống khi nhấp */
+    .stButton > button {
+        transition: transform .12s ease, box-shadow .12s ease, filter .12s ease;
+    }
+    .stButton > button:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(0,0,0,.14);
+        filter: brightness(1.03);
+    }
+    .stButton > button:active {
+        transform: translateY(0) scale(.96);
+        box-shadow: 0 1px 4px rgba(0,0,0,.12);
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 _nav = st.navigation(
     [
         st.Page(page_customer, title="Khách hàng", icon="💬", url_path="customer", default=True),

@@ -1,0 +1,29 @@
+Honda Entitlement Resolver — Kịch bản demo (4 nút tab Khách hàng)
+================================================================
+Dán từng câu tiếng Anh dưới đây vào khung chat của tab "Khách hàng"
+(hoặc bấm đúng nút tương ứng). Mỗi câu là một lời than "closed-book"
+(không có mã lỗi / log) để model tự suy ra root cause từ cue ngôn ngữ.
+
+
+[1] Nút "TCU offline"  →  RC mong đợi: TCU_OFFLINE (RB-TCU-04)
+Cue: garage/underground · no signal · spins then times out · sub active
+----------------------------------------------------------------
+I bought Remote Start 3 days ago and it still won't work. My car has been parked in my building's underground garage all week. When I tap remote start in the app it just spins and then times out. The subscription itself shows active though.
+
+
+[2] Nút "Cache stale"  →  RC mong đợi: ENTITLEMENT_CACHE_STALE (RB-CACHE-02)
+Cue: active on web but off in app · worked yesterday · intermittent · relog helps
+----------------------------------------------------------------
+I subscribed to Remote Climate a couple of days ago. I can see it active on the website but the app shows it as off. It worked fine yesterday and then suddenly stopped — it's intermittent, logging out and back in sometimes helps.
+
+
+[3] Nút "Eligibility"  →  RC mong đợi: ELIGIBILITY_RULE_CONFLICT (RB-ELIG-05)
+Cue: paid but keeps prompting Subscribe · region+trim+plan combo (CR-V Touring, US-West)
+----------------------------------------------------------------
+I paid for the Touring package yesterday but the app keeps prompting me to Subscribe even though I already paid. I have a CR-V Touring here in US-West.
+
+
+[4] Nút "Ambiguous (abstain)"  →  RC mong đợi: INSUFFICIENT_EVIDENCE (abstain)
+Cue: không có cue phân biệt → model phải trừu tượng (không được ép RC)
+----------------------------------------------------------------
+It just doesn't work. I paid for it and nothing happens.
