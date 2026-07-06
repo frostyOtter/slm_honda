@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# --- Model / adapter (SLM mode). Đặt HONDA_DEMO=true để chạy DEMO không cần model/GPU. ---
+
 export HF_HOME="${HF_HOME:-/root/.cache/huggingface}"   # base Qwen3.5-9B cache ở overlay (KHÔNG /workspace)
 export HONDA_BASE="${HONDA_BASE:-Qwen/Qwen3.5-9B}"
 export HONDA_ADAPTER="${HONDA_ADAPTER:-checkpoints/sft-qwen-sml/best}"  # LoRA adapter (đổi -> 'last' nếu muốn)

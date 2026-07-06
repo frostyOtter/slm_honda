@@ -8,14 +8,16 @@ Chạy:  uv run uvicorn demo_web.backend.app:app --host 127.0.0.1 --port 17071
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 
 from .constants import ADAPTER, BASE, GREETING, RC_LABEL
-from .diagnosis import diagnose, mode
+from .diagnosis import diagnose, finalize, generate_stream, load_model, mode
 from .schemas import (
     ConfigResponse,
     CustomerCard,
@@ -98,6 +100,35 @@ def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
     if not complaint:
         raise HTTPException(status_code=422, detail="complaint rỗng")
     return _route(diagnose(complaint))
+
+
+@app.post("/api/diagnose/stream")
+def post_diagnose_stream(req: DiagnoseRequest) -> StreamingResponse:
+    """Streaming (SSE): phát từng mảnh text khi model sinh ra.
+
+    Kết thúc bằng event `done` chứa cùng payload PP4 (card/handoff) như ``/api/diagnose``
+    không-streaming.
+    """
+    complaint = (req.complaint or "").strip()
+    if not complaint:
+        raise HTTPException(status_code=422, detail="complaint rỗng")
+
+    def event_gen() -> Any:
+        loaded = load_model()
+        result: dict[str, Any] = {}
+        try:
+            for delta in generate_stream(complaint, loaded, result):
+                yield f"event: delta\ndata: {json.dumps(delta)}\n\n"
+        except RuntimeError as exc:
+            yield f"event: error\ndata: {json.dumps(str(exc))}\n\n"
+            return
+        final = finalize(
+            complaint, result["text"], result["latency"], loaded is None, result["new_tokens"]
+        )
+        routed = _route(final)
+        yield f"event: done\ndata: {routed.model_dump_json()}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
 @app.post("/api/tickets", response_model=TicketCreated)

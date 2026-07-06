@@ -131,6 +131,10 @@ def log_case(result: dict[str, Any]) -> str:
         "rag_root_cause": rag.get("leading_root_cause"),
         "rag_similarity": rag.get("similarity"),
         "latency_s": round(result.get("latency", 0.0), 3),
+        "new_tokens": result.get("new_tokens", 0),
+        "tokens_per_s": (
+            round(tps, 1) if (tps := result.get("tokens_per_s")) is not None else None
+        ),
         "raw_output": result.get("text"),
     }
     existing.append(row)

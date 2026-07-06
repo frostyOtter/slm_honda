@@ -11,6 +11,18 @@ type Msg =
   | { role: "assistant"; kind: "card"; card: CustomerCard }
   | { role: "assistant"; kind: "handoff"; ticketId: string };
 
+// Chỉ hiện phần `customer_email` khi stream — think/JSON thô là nội bộ, không hợp UX khách hàng.
+const EMAIL_KEY = '"customer_email": "';
+
+function extractStreamPreview(raw: string): string {
+  const idx = raw.lastIndexOf(EMAIL_KEY);
+  if (idx === -1) return "";
+  return raw
+    .slice(idx + EMAIL_KEY.length)
+    .replace(/\\n/g, "\n")
+    .replace(/"\s*[,}]?\s*$/, "");
+}
+
 export default function CustomerPage() {
   const [cfg, setCfg] = useState<AppConfig | null>(null);
   const [started, setStarted] = useState(false);
@@ -18,6 +30,7 @@ export default function CustomerPage() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [streamRaw, setStreamRaw] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -26,7 +39,7 @@ export default function CustomerPage() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat, busy]);
+  }, [chat, busy, streamRaw]);
 
   function start() {
     setStarted(true);
@@ -58,8 +71,11 @@ export default function CustomerPage() {
     setChat((c) => [...c, { role: "user", text }]);
     setActiveId(null);
     setBusy(true);
+    setStreamRaw("");
     try {
-      const r = await api.diagnose(text);
+      const r = await api.diagnoseStream(text, (delta) => {
+        setStreamRaw((s) => s + delta);
+      });
       if (r.outcome === "card" && r.card) {
         setChat((c) => [...c, { role: "assistant", kind: "card", card: r.card! }]);
         setActiveId(r.diagnosis_id);
@@ -78,6 +94,7 @@ export default function CustomerPage() {
       ]);
     } finally {
       setBusy(false);
+      setStreamRaw("");
     }
   }
 
@@ -151,7 +168,7 @@ export default function CustomerPage() {
             {chat.map((m, i) => (
               <MessageRow key={i} m={m} />
             ))}
-            {busy ? <Typing /> : null}
+            {busy ? <Typing preview={extractStreamPreview(streamRaw)} /> : null}
 
             {activeId && !busy ? (
               <div className="rounded-2xl border border-hborder bg-surface p-3.5 shadow-h">
@@ -240,17 +257,24 @@ function MessageRow({ m }: { m: Msg }) {
   );
 }
 
-function Typing() {
+function Typing({ preview }: { preview: string }) {
   return (
     <div className="flex max-w-[88%] gap-2 self-start">
       <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-hborder bg-surface2 text-[14px]">
         🤖
       </div>
-      <div className="flex items-center gap-1 rounded-2xl rounded-tl-sm border border-hborder bg-surface px-4 py-3 shadow-h">
-        <Dot delay="0ms" />
-        <Dot delay="150ms" />
-        <Dot delay="300ms" />
-      </div>
+      {preview ? (
+        <div className="whitespace-pre-wrap rounded-2xl rounded-tl-sm border border-hborder bg-surface px-3 py-2.5 text-[13.5px] text-ink shadow-h">
+          {preview}
+          <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-faint align-middle" />
+        </div>
+      ) : (
+        <div className="flex items-center gap-1 rounded-2xl rounded-tl-sm border border-hborder bg-surface px-4 py-3 shadow-h">
+          <Dot delay="0ms" />
+          <Dot delay="150ms" />
+          <Dot delay="300ms" />
+        </div>
+      )}
     </div>
   );
 }
