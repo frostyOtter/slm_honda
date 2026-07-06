@@ -69,15 +69,8 @@ def get_config() -> ConfigResponse:
     return ConfigResponse(mode=mode(), base=BASE, adapter=ADAPTER, greeting=GREETING)
 
 
-@app.post("/api/diagnose", response_model=DiagnoseResponse)
-def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
+def _route(result: dict[str, Any]) -> DiagnoseResponse:
     """Phân loại PP4: ca DỄ → thẻ giải pháp (chờ khách); KHÓ/abstain/parse-lỗi → tạo phiếu ngay."""
-    complaint = (req.complaint or "").strip()
-    if not complaint:
-        raise HTTPException(status_code=422, detail="complaint rỗng")
-
-    result = diagnose(complaint)
-
     if result["res"] is None:  # model trả output không parse được → chuyển nội bộ
         result["origin"] = "direct"
         tid = log_case(result)
@@ -96,6 +89,15 @@ def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
     result["origin"] = "direct"
     tid = log_case(result)
     return DiagnoseResponse(outcome="handoff", ticket_id=tid, message=_HANDOFF_MSG)
+
+
+@app.post("/api/diagnose", response_model=DiagnoseResponse)
+def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
+    """Non-streaming: chờ model sinh xong toàn bộ rồi trả 1 lần."""
+    complaint = (req.complaint or "").strip()
+    if not complaint:
+        raise HTTPException(status_code=422, detail="complaint rỗng")
+    return _route(diagnose(complaint))
 
 
 @app.post("/api/tickets", response_model=TicketCreated)

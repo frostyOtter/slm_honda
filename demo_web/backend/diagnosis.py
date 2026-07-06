@@ -118,31 +118,88 @@ def mode() -> str:
     return "DEMO" if load_model() is None else "SLM"
 
 
+class _SubstringStop:
+    """Transformers ``StoppingCriteria``: stop as soon as ``target`` appears in the decoded text.
+
+    Decoding every step is extra work, but far cheaper than generating the (unused)
+    ``rca_md``/``work_order_md``/``diagram_mermaid`` markdown it lets us skip.
+    """
+
+    def __init__(self, tok: Any, prompt_len: int, target: str) -> None:
+        self.tok = tok
+        self.prompt_len = prompt_len
+        self.target = target
+        self.hit = False
+
+    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+        text = self.tok.decode(input_ids[0][self.prompt_len :], skip_special_tokens=True)
+        if self.target in text:
+            self.hit = True
+            return True
+        return False
+
+
 def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str, float]:
-    """Return (assistant_text, latency_s). Dùng model nếu có, ngược lại ground-truth demo."""
+    """Return (assistant_text, latency_s). Dùng model nếu có, ngược lại ground-truth demo.
+
+    Skips generating ``artifacts.rca_md``/``work_order_md``/``diagram_mermaid`` (verbose markdown
+    the demo UI never renders — see ``TicketDetail.tsx``/``SolutionCard.tsx``): stop right at the
+    ``"artifacts"`` key, splice in empty placeholders for those three, then let the model keep
+    writing ``customer_email`` for real (the one ``artifacts`` field the internal ticket view
+    does display).
+    """
     t0 = time.perf_counter()
     if loaded is None:
         case = answer_for_complaint(complaint)
         text = assistant_content(case.think, case.resolution)
         return text, time.perf_counter() - t0
     import torch
+    from transformers import StoppingCriteriaList
 
     model, tok = loaded
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": complaint},
     ]
-    prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    enc = tok(prompt, return_tensors="pt").to(model.device)
-    with _GEN_LOCK, torch.no_grad():
-        out = model.generate(
-            **enc,
-            max_new_tokens=MAX_NEW_TOKENS,
-            do_sample=False,
-            pad_token_id=tok.pad_token_id or tok.eos_token_id,
+    base_prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+    def gen_from(full_prompt: str, stop_substr: str | None, max_new: int) -> tuple[str, bool]:
+        enc = tok(full_prompt, return_tensors="pt").to(model.device)
+        prompt_len = enc["input_ids"].shape[1]
+        stopper = _SubstringStop(tok, prompt_len, stop_substr) if stop_substr else None
+        criteria = StoppingCriteriaList([stopper]) if stopper else None
+        with _GEN_LOCK, torch.no_grad():
+            out = model.generate(
+                **enc,
+                max_new_tokens=max_new,
+                do_sample=False,
+                pad_token_id=tok.pad_token_id or tok.eos_token_id,
+                stopping_criteria=criteria,
+            )
+        piece = tok.decode(out[0][prompt_len:], skip_special_tokens=True)
+        return piece, bool(stopper and stopper.hit)
+
+    # Force the reasoning branch: on unseen complaints the model sometimes skips <think> and
+    # emits a truncated JSON (missing "diagnosis"). Seeding the open tag keeps it in-distribution.
+    think_prefix = "<think>\n"
+    stage1, hit_artifacts = gen_from(base_prompt + think_prefix, '"artifacts"', MAX_NEW_TOKENS)
+    text = think_prefix + stage1
+
+    if hit_artifacts:
+        idx = text.rfind('"artifacts"')
+        text = (
+            text[: idx + len('"artifacts"')]
+            + ': {"rca_md": "", "work_order_md": "", "customer_email": "'
         )
-    text = tok.decode(out[0][enc["input_ids"].shape[1] :], skip_special_tokens=True).strip()
-    return text, time.perf_counter() - t0
+        stage2, hit_mermaid = gen_from(base_prompt + text, '"diagram_mermaid"', 400)
+        if hit_mermaid:
+            idx2 = stage2.rfind('"diagram_mermaid"')
+            stage2 = stage2[:idx2].rstrip().rstrip(",").rstrip()
+            text = text + stage2 + ', "diagram_mermaid": ""}}'
+        else:
+            text = text + stage2
+
+    return text.strip(), time.perf_counter() - t0
 
 
 def _rag() -> RagBaseline:
@@ -152,10 +209,11 @@ def _rag() -> RagBaseline:
     return _RAG
 
 
-def diagnose(complaint: str) -> dict[str, Any]:
-    """Chạy model 1 lần → dựng result (res + mock sub_cause/difficulty + rag)."""
-    loaded = load_model()
-    text, latency = generate(complaint, loaded)
+def finalize(complaint: str, text: str, latency: float, demo: bool) -> dict[str, Any]:
+    """Build the result dict (res + mock sub_cause/difficulty + rag) from generated text.
+
+    Shared by the non-streaming (:func:`diagnose`) and streaming (SSE) request paths.
+    """
     think, res = parse_output(text)
     rc = (res or {}).get("diagnosis", {}).get("leading_root_cause")
     sub_cause = mock_subcause(rc, complaint) if rc else None
@@ -167,7 +225,14 @@ def diagnose(complaint: str) -> dict[str, Any]:
         "res": res,
         "rag": _rag().predict(complaint),
         "latency": latency,
-        "demo": loaded is None,
+        "demo": demo,
         "sub_cause": sub_cause,
         "difficulty": difficulty,
     }
+
+
+def diagnose(complaint: str) -> dict[str, Any]:
+    """Chạy model 1 lần (non-streaming) → dựng result qua :func:`finalize`."""
+    loaded = load_model()
+    text, latency = generate(complaint, loaded)
+    return finalize(complaint, text, latency, loaded is None)
