@@ -68,7 +68,6 @@ export interface TicketDetail {
   root_cause: string | null;
   override_rc: string | null;
   confidence: number | null;
-  sub_cause: string | null;
   difficulty: string | null;
   origin: string;
   runbook_id: string | null;

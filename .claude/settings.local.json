@@ -3,7 +3,8 @@
     "allow": [
       "Bash(uv sync *)",
       "Bash(uv run *)",
-      "Bash(nvidia-smi)"
+      "Bash(nvidia-smi)",
+      "Bash(kill 86723 87001)"
     ]
   }
 }

@@ -46,12 +46,32 @@ train = [
     "liger-kernel>=0.5; sys_platform == 'linux'",
 ]
 # --- Linux + CUDA ONLY. Do NOT install on Windows/CPU (no prebuilt wheels). ---
-# flash-attn is intentionally EXCLUDED: it needs source compilation and fails/stalls on Blackwell
-# (sm_120). Attention defaults to SDPA everywhere (configs set attn_implementation: sdpa), and the
-# model loader degrades any flash_attention_2 request to SDPA. Add flash-attn manually only if you
-# have a prebuilt wheel for your arch.
+# flash-attn needs source compilation (no prebuilt wheel for every torch/cuda combo) and stalls on
+# Blackwell (sm_120) — skip it there. On Ada/Hopper/etc. it builds fine, just slowly; requires
+# `ninja` + an already-installed matching `torch` (see [tool.uv] no-build-isolation-package below).
+# Attention still defaults to SDPA everywhere (configs set attn_implementation: sdpa); the model
+# loader auto-upgrades to flash_attention_2 when the package is importable (see diagnosis.py).
+# Before installing on a new machine: check `nvidia-smi --query-gpu=compute_cap --format=csv,noheader`
+# — if it reports >=10.0 (Blackwell), do NOT install this extra (build hangs). Otherwise wrap the
+# `uv sync --extra gpu` build in `timeout` as a safety net, e.g.:
+#   cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1); \
+#   [ "${cc%%.*}" -ge 10 ] && echo "Blackwell detected, skipping flash-attn" || \
+#   timeout 60m env MAX_JOBS=32 CUDA_HOME=/usr/local/cuda-<ver matching torch> \
+#     FLASH_ATTENTION_DISABLE_BACKWARD=TRUE uv sync --extra train --extra gpu
+# `CUDA_HOME` must point at an nvcc whose major CUDA version matches `torch.version.cuda` exactly
+# (torch's build check hard-fails on a major-version mismatch, e.g. system nvcc 13.0 vs torch cu128).
+# `FLASH_ATTENTION_DISABLE_BACKWARD=TRUE` skips ~half the kernel variants (backward pass) — fine for
+# closed-book inference (demo), but rebuild without it if flash-attn is ever needed for *training*.
 gpu = [
     "unsloth>=2025.1",
+    "ninja>=1.11; sys_platform == 'linux'",
+    "flash-attn>=2.8; sys_platform == 'linux'",
+    # Fused Triton kernels for Qwen3.5's GDN/linear-attention layers (~75% of its layers) and
+    # the causal conv1d in front of each — without these, demo_web/backend/diagnosis.py's model
+    # loader silently falls back to a slow plain-PyTorch path for those layers (roughly 2x slower
+    # decode). Triton-JIT at runtime, no CUDA source compile needed (unlike flash-attn above).
+    "flash-linear-attention>=0.5; sys_platform == 'linux'",
+    "causal-conv1d>=1.6; sys_platform == 'linux'",
 ]
 # --- Evaluation: LLM judges (GPT + Gemini), lm-eval harness. ---
 eval = [
@@ -63,6 +83,15 @@ eval = [
 # --- Export / quantization. autoawq needs CUDA; GGUF needs the llama.cpp tool. ---
 export = [
     "autoawq>=0.2",
+]
+# --- vLLM inference engine for the demo backend (offline in-process, not a serving layer —
+# same "load checkpoint, generate" pattern as transformers, just a faster engine). Optional:
+# demo_web/backend/diagnosis.py falls back to transformers/PEFT when this isn't installed.
+vllm = [
+    "vllm>=0.24",
+    # transformers imports torchaudio unconditionally (RNNT loss); pin it here so
+    # tool.uv.sources can route it to the cu128 index (see torchaudio entry below).
+    "torchaudio>=2.11",
 ]
 # --- Experiment tracking (Langfuse: qualitative sample-generation logging). ---
 # Pinned to the v2 SDK line, whose client API this repo targets.
@@ -94,6 +123,15 @@ explicit = true
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu128" }]
 torchvision = [{ index = "pytorch-cu128" }]   # keep torchvision's CUDA matching torch (cu128)
+# vllm pulls torchaudio transitively (transformers imports it unconditionally for RNNT loss);
+# PyPI's default wheel is cu13x and hard-crashes at import ("PyTorch and TorchAudio were
+# compiled with different CUDA versions") unless pinned to the same cu128 index as torch.
+torchaudio = [{ index = "pytorch-cu128" }]
+
+# flash-attn's build needs torch importable at build time (it compiles against libtorch headers),
+# so it can't go through uv's isolated build env — build it against the env's already-installed torch.
+[tool.uv]
+no-build-isolation-package = ["flash-attn"]
 
 [build-system]
 requires = ["hatchling"]

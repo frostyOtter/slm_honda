@@ -11,13 +11,15 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .constants import ADAPTER, BASE, GREETING, RC_LABEL
-from .diagnosis import diagnose, finalize, generate_stream, load_model, mode
+from .diagnosis import diagnose, finalize, generate_stream, init_vllm_engine, mode, resolve_loaded
 from .schemas import (
     ConfigResponse,
     CustomerCard,
@@ -32,7 +34,19 @@ from .tickets import get_ticket, load_tickets, log_case, update_ticket
 
 log = logging.getLogger("demo_web.app")
 
-app = FastAPI(title="Honda Entitlement Resolver — Demo API", version="1.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Nạp engine vLLM (nếu bật) trước khi phục vụ request — bắt buộc vì ``AsyncLLMEngine``
+    gắn với event loop đang chạy lúc khởi tạo, không thể nạp lazy trong 1 sync endpoint
+    (chạy ở thread pool, không có loop). Không ảnh hưởng đường transformers/PEFT cũ, vẫn lazy
+    ở request đầu tiên khi vLLM tắt/lỗi.
+    """
+    await init_vllm_engine()
+    yield
+
+
+app = FastAPI(title="Honda Entitlement Resolver — Demo API", version="1.0", lifespan=lifespan)
 
 #: Cache ca chẩn đoán DỄ đang chờ khách phản hồi (mirror st.session_state["cust_active"]).
 #: Bộ nhớ tạm — mất khi restart, chấp nhận được cho demo.
@@ -73,6 +87,7 @@ def get_config() -> ConfigResponse:
 
 def _route(result: dict[str, Any]) -> DiagnoseResponse:
     """Phân loại PP4: ca DỄ → thẻ giải pháp (chờ khách); KHÓ/abstain/parse-lỗi → tạo phiếu ngay."""
+    raw = result.get("text")
     if result["res"] is None:  # model trả output không parse được → chuyển nội bộ
         result["origin"] = "direct"
         tid = log_case(result)
@@ -80,30 +95,33 @@ def _route(result: dict[str, Any]) -> DiagnoseResponse:
             outcome="handoff",
             ticket_id=tid,
             message=("Sorry, we couldn't read your request. We'll hand this to a support agent."),
+            raw_output=raw,
         )
 
     if result["difficulty"] == "easy":  # GĐ1: trả thẻ + chờ khách phản hồi (TH1/TH3)
         did = uuid.uuid4().hex
         _PENDING[did] = result
-        return DiagnoseResponse(outcome="card", diagnosis_id=did, card=_build_card(result["res"]))
+        return DiagnoseResponse(
+            outcome="card", diagnosis_id=did, card=_build_card(result["res"]), raw_output=raw
+        )
 
     # khó/abstain → chuyển nội bộ ngay (TH2)
     result["origin"] = "direct"
     tid = log_case(result)
-    return DiagnoseResponse(outcome="handoff", ticket_id=tid, message=_HANDOFF_MSG)
+    return DiagnoseResponse(outcome="handoff", ticket_id=tid, message=_HANDOFF_MSG, raw_output=raw)
 
 
 @app.post("/api/diagnose", response_model=DiagnoseResponse)
-def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
+async def post_diagnose(req: DiagnoseRequest) -> DiagnoseResponse:
     """Non-streaming: chờ model sinh xong toàn bộ rồi trả 1 lần."""
     complaint = (req.complaint or "").strip()
     if not complaint:
         raise HTTPException(status_code=422, detail="complaint rỗng")
-    return _route(diagnose(complaint))
+    return _route(await diagnose(complaint))
 
 
 @app.post("/api/diagnose/stream")
-def post_diagnose_stream(req: DiagnoseRequest) -> StreamingResponse:
+async def post_diagnose_stream(req: DiagnoseRequest) -> StreamingResponse:
     """Streaming (SSE): phát từng mảnh text khi model sinh ra.
 
     Kết thúc bằng event `done` chứa cùng payload PP4 (card/handoff) như ``/api/diagnose``
@@ -113,17 +131,17 @@ def post_diagnose_stream(req: DiagnoseRequest) -> StreamingResponse:
     if not complaint:
         raise HTTPException(status_code=422, detail="complaint rỗng")
 
-    def event_gen() -> Any:
-        loaded = load_model()
+    async def event_gen() -> AsyncIterator[str]:
+        loaded = resolve_loaded()
         result: dict[str, Any] = {}
         try:
-            for delta in generate_stream(complaint, loaded, result):
+            async for delta in generate_stream(complaint, loaded, result):
                 yield f"event: delta\ndata: {json.dumps(delta)}\n\n"
         except RuntimeError as exc:
             yield f"event: error\ndata: {json.dumps(str(exc))}\n\n"
             return
         final = finalize(
-            complaint, result["text"], result["latency"], loaded is None, result["new_tokens"]
+            complaint, result["text"], result["latency"], mode() == "DEMO", result["new_tokens"]
         )
         routed = _route(final)
         yield f"event: done\ndata: {routed.model_dump_json()}\n\n"

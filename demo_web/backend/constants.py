@@ -18,6 +18,16 @@ CASE_LOG = Path(os.environ.get("HONDA_CASE_LOG", "outputs/demo/cases.jsonl"))
 #: Ép DEMO mode (bỏ qua nạp model, chẩn đoán từ ground truth) — dùng khi không có GPU/adapter.
 FORCE_DEMO = os.environ.get("HONDA_DEMO", "false").strip().lower() in ("true", "1", "yes")
 
+#: Engine chạy model: "auto" (vLLM nếu cài được, fallback transformers/PEFT), "vllm", "transformers".
+ENGINE = os.environ.get("HONDA_ENGINE", "auto").strip().lower()
+VLLM_GPU_MEM_UTIL = float(os.environ.get("HONDA_VLLM_GPU_MEM_UTIL", "0.85"))
+VLLM_MAX_MODEL_LEN = int(os.environ.get("HONDA_VLLM_MAX_MODEL_LEN", "4096"))
+
+#: DEMO mode (HONDA_DEMO=true, trả lời từ ground truth) sinh xong tức thì — không giống model
+#: thật đang generate. Giả lập độ trễ "đang gõ" khi stream cho tự nhiên hơn.
+DEMO_CHUNK_CHARS = int(os.environ.get("HONDA_DEMO_CHUNK_CHARS", "12"))
+DEMO_CHUNK_DELAY_S = float(os.environ.get("HONDA_DEMO_CHUNK_DELAY_MS", "30")) / 1000
+
 #: Nhãn thân thiện cho khách — tên RC kỹ thuật → mô tả dễ hiểu (UI tiếng Anh).
 RC_LABEL = {
     "TCU_OFFLINE": "Your vehicle is offline (TCU offline)",
@@ -28,70 +38,14 @@ RC_LABEL = {
 
 #: Câu chào trợ lý gửi khi khách bắt đầu hội thoại.
 GREETING = (
-    "Hi 👋 I'm the **Honda support assistant** — I help with service plans, "
+    "Hi 👋 I'm the Honda support assistant — I help with service plans, "
     "connectivity, and entitlements on Honda Pay/App. "
     "Tell me what issue you're running into!"
 )
 
-# ---------------------------------------------------------------------------
-# MOCK phân loại KHÓ/DỄ (PP4). Adapter hiện tại CHƯA xuất sub_cause/difficulty —
-# ở đây bịa để dựng giao diện; sau khi train lại model sẽ tự xuất.
-# ---------------------------------------------------------------------------
-SUBCAUSE_DIFFICULTY: dict[str, dict[str, list[str]]] = {
-    "TCU_OFFLINE": {
-        "easy": [
-            "no_signal_garage",
-            "weak_signal_remote",
-            "tcu_asleep",
-            "tcu_firmware_hang",
-            "low_12v_battery",
-            "carrier_outage",
-        ],
-        "hard": ["tcu_hardware_fault"],
-    },
-    "ENTITLEMENT_CACHE_STALE": {
-        "easy": [
-            "app_client_cache",
-            "multi_device_sync_lag",
-            "ccs_server_cache_ttl",
-            "cdn_edge_cache",
-            "invalidation_missed",
-        ],
-        "hard": [],
-    },
-    "ELIGIBILITY_RULE_CONFLICT": {
-        "easy": [],
-        "hard": [
-            "region_not_in_matrix",
-            "trim_not_in_matrix",
-            "plan_tier_not_enabled",
-            "matrix_stale_new_model_year",
-            "rule_misconfig_bug",
-            "promo_bundle_edge",
-        ],
-    },
+#: Phân loại KHÓ/DỄ (PP4) theo RC — quyết định luồng tự xử lý (card) hay chuyển nội bộ (handoff).
+RC_DIFFICULTY: dict[str, str] = {
+    "TCU_OFFLINE": "easy",
+    "ENTITLEMENT_CACHE_STALE": "easy",
+    "ELIGIBILITY_RULE_CONFLICT": "hard",
 }
-
-#: Cue → sub_cause (mock đoán để demo; model sẽ xuất thật sau khi train lại).
-_SUBCAUSE_CUES: list[tuple[str, str, list[str]]] = [
-    ("TCU_OFFLINE", "no_signal_garage", ["garage", "underground", "basement", "no signal"]),
-    ("TCU_OFFLINE", "weak_signal_remote", ["rural", "weak signal", "remote area", "countryside"]),
-    ("TCU_OFFLINE", "tcu_asleep", ["hasn't been driven", "sitting", "for weeks", "not driven"]),
-    ("TCU_OFFLINE", "low_12v_battery", ["battery", "12v", "dead battery"]),
-    (
-        "ENTITLEMENT_CACHE_STALE",
-        "app_client_cache",
-        ["website but the app", "app shows", "reinstall", "log out", "sign out"],
-    ),
-    (
-        "ENTITLEMENT_CACHE_STALE",
-        "multi_device_sync_lag",
-        ["another phone", "two devices", "other device"],
-    ),
-    (
-        "ELIGIBILITY_RULE_CONFLICT",
-        "region_not_in_matrix",
-        ["region", "us-west", "us-east", "europe"],
-    ),
-    ("ELIGIBILITY_RULE_CONFLICT", "trim_not_in_matrix", ["touring", "trim", "ex-l", "sport"]),
-]

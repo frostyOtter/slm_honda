@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 const TABS = [
-  { href: "/customer", label: "💬 Customer" },
-  { href: "/services", label: "🔒 Internal" },
+  { href: "/customer", label: "Customer" },
+  { href: "/services", label: "Internal" },
 ];
 
 export default function TopBar() {

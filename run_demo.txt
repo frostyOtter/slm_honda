@@ -1,0 +1,84 @@
+HONDA ENTITLEMENT RESOLVER — CHẠY WEB DEMO HOÀN CHỈNH
+======================================================
+
+Kiến trúc: Backend FastAPI (model inference, chỉ nghe nội bộ) + Frontend Next.js
+(UI, expose ra ngoài, proxy /api/* -> backend).
+
+QUAN TRỌNG — adapter path:
+  Checkpoint LoRA thật nằm ở:  checkpoints/sft-qwen-sml/best
+  KHÔNG dùng default "checkpoints/sft/best" trong constants.py — path đó không tồn
+  tại và sẽ âm thầm rơi về base model CHƯA train (bịa root cause, luôn ra abstain).
+  Luôn set HONDA_ADAPTER tường minh như dưới đây.
+
+
+1) BACKEND (FastAPI) — cổng nội bộ 17071
+------------------------------------------
+cd /workspace/slm_honda
+
+HONDA_BASE="Qwen/Qwen3.5-9B" \
+HONDA_ADAPTER="checkpoints/sft-qwen-sml/best" \
+HONDA_4BIT="false" \
+HONDA_MAX_NEW_TOKENS="1792" \
+HF_HOME="/root/.cache/huggingface" \
+OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 \
+TOKENIZERS_PARALLELISM=false \
+.venv/bin/uvicorn demo_web.backend.app:app --host 127.0.0.1 --port 17071
+
+Ghi chú:
+  - Model nạp lazy ở lần /diagnose đầu tiên (+~15-50s tuỳ độ dài output).
+  - HONDA_4BIT=false -> merge LoRA vào base (bf16), decode nhanh hơn ~1.85x so với 4-bit.
+  - Không set HONDA_ADAPTER -> rơi về default sai trong constants.py -> DEMO hỏng.
+  - HONDA_DEMO=true (nếu set) sẽ bỏ qua model hoàn toàn, trả lời trực tiếp từ
+    ground_truth.py (đúng RC, không phải model thật) — dùng khi cần demo UI mà
+    không có GPU.
+
+
+2) FRONTEND (Next.js) — cổng 18100 (đã map sẵn ra ngoài qua Caddy: "Honda Demo")
+------------------------------------------------------------------------------
+cd /workspace/slm_honda/demo_web/frontend
+. /opt/nvm/nvm.sh                      # nvm không tự có trên PATH trong shell non-interactive
+
+[ -d node_modules ] || npm install
+[ -d .next ] || npm run build          # next.config giới hạn 1 worker (cgroup PID cap)
+
+BACKEND_URL="http://127.0.0.1:17071" npm run start -- -p 18100
+
+
+3) HOẶC chạy 1 lệnh (script có sẵn, nhưng SỬA HONDA_ADAPTER TRƯỚC khi dùng nếu
+   ADAPTER default trong run_demo.sh không khớp checkpoint hiện có)
+------------------------------------------------------------------------------
+cd /workspace/slm_honda
+./run_demo.sh                          # tự chạy backend (17071) + frontend (18100)
+                                        # script này set HONDA_ADAPTER=checkpoints/sft-qwen-sml/best
+                                        # sẵn — chỉ cần cẩn thận nếu checkpoint đổi tên/chỗ khác.
+
+
+4) TRUY CẬP TỪ BÊN NGOÀI (Vast.ai instance)
+--------------------------------------------
+Port 18100 (frontend) đã được cấu hình sẵn trong /etc/portal.yaml -> tên "Honda Demo"
+-> external_port 10100 -> public_port lấy từ:  echo $VAST_TCP_PORT_10100
+
+URL đầy đủ (kèm token bắt buộc qua Caddy):
+
+  echo "http://$PUBLIC_IPADDR:$VAST_TCP_PORT_10100/?token=$OPEN_BUTTON_TOKEN"
+
+(Nội bộ trên chính máy: http://localhost:18100 không cần token.)
+
+
+5) KIỂM TRA NHANH BACKEND ĐANG DÙNG ĐÚNG ADAPTER
+--------------------------------------------------
+tail -3 outputs/demo/cases.jsonl | python3 -c "
+import json,sys
+for line in sys.stdin:
+    d = json.loads(line)
+    print(d['ticket_id'], d['adapter'], d['root_cause'], d['difficulty'], d['runbook_id'])
+"
+# adapter phải là 'checkpoints/sft-qwen-sml/best' và root_cause phải là 1 trong
+# TCU_OFFLINE / ENTITLEMENT_CACHE_STALE / ELIGIBILITY_RULE_CONFLICT (hoặc
+# INSUFFICIENT_EVIDENCE với difficulty=abstain và confidence <= 0.45).
+
+
+6) DỪNG SERVER
+----------------
+pkill -f "uvicorn demo_web.backend.app"
+pkill -f "next start -p 18100"

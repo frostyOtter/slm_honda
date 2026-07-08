@@ -116,7 +116,6 @@ def log_case(result: dict[str, Any]) -> str:
         "think": result.get("think"),
         "root_cause": diag.get("leading_root_cause"),
         "confidence": diag.get("confidence"),
-        "sub_cause": result.get("sub_cause"),  # MOCK (model xuất sau khi train lại)
         "difficulty": result.get("difficulty"),  # easy | hard | abstain
         "origin": result.get("origin", "direct"),  # direct (TH2) | escalated (TH3)
         "runbook_id": res.get("runbook_id"),

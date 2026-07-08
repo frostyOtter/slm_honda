@@ -120,3 +120,37 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Chuyển nhẹ khi đổi panel trong cột chi tiết (thinking -> detail, hoặc đổi phiếu). */
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.panel-in {
+  animation: panel-in 220ms ease-out;
+}
+
+/* Con trỏ đang gõ: chớp dứt khoát (giống caret văn bản thật) thay vì mờ dần đều — dùng cho
+   hiệu ứng gõ chữ AI ở chat khách hàng / SolutionCard. */
+@keyframes caret-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  95% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+.caret-blink {
+  animation: caret-blink 1s step-end infinite;
+}

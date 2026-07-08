@@ -47,6 +47,9 @@ class DiagnoseResponse(BaseModel):
     card: CustomerCard | None = None
     ticket_id: str | None = None
     message: str | None = None
+    #: Văn bản model sinh nguyên văn (`<think>` + JSON chưa parse) — chỉ để debug qua /docs,
+    #: frontend không hiển thị (không hợp UX khách hàng, xem `TicketDetail`/`SolutionCard`).
+    raw_output: str | None = None
 
 
 class EscalateRequest(BaseModel):

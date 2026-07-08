@@ -1,37 +1,45 @@
 "use client";
 
-import { useState } from "react";
 import type { TicketDetail } from "@/lib/types";
 import { ConfidenceBar, likelihoodPct } from "./ui";
 
 const RC_LABEL: Record<string, string> = {
-  TCU_OFFLINE: "Vehicle offline (TCU offline)",
-  ENTITLEMENT_CACHE_STALE: "App showing stale data (cache stale)",
-  ELIGIBILITY_RULE_CONFLICT: "Entitlement rule conflict",
+  TCU_OFFLINE: "TCU offline",
+  ENTITLEMENT_CACHE_STALE: "Entitlement cache stale",
+  ELIGIBILITY_RULE_CONFLICT: "Eligibility rule conflict",
   INSUFFICIENT_EVIDENCE: "Insufficient evidence (abstain)",
 };
-
-const RC_OPTIONS = Object.keys(RC_LABEL);
 
 export default function TicketDetailView({
   t,
   onPatch,
+  onClose,
 }: {
   t: TicketDetail;
   onPatch: (patch: { status?: string; override_rc?: string }) => void;
+  onClose: () => void;
 }) {
-  const effRc = t.override_rc || t.root_cause || "?";
-  const [ovr, setOvr] = useState(RC_OPTIONS[0]);
+  const diff = t.differential || [];
+  // Differential[0] is the model's leading candidate even on abstain (§ ground_truth) — show it
+  // in the header instead of the generic "Insufficient evidence" placeholder.
+  const effRc = t.override_rc || diff[0]?.rc || t.root_cause || "?";
   const conf = t.confidence;
 
-  const diff = t.differential || [];
-
   return (
-    <div className="overflow-hidden rounded-2xl border border-hborder bg-surface shadow-h">
+    <div className="panel-in overflow-hidden rounded-2xl border border-hborder bg-surface shadow-h">
       {/* Header */}
       <div className="border-b border-hborder p-4">
-        <div className="font-mono text-[11.5px] text-faint">
-          {t.ticket_id} · {t.ts?.slice(0, 16).replace("T", " ")}
+        <div className="flex items-start justify-between gap-2">
+          <div className="font-mono text-[11.5px] text-faint">
+            {t.ticket_id} · {t.ts?.slice(0, 16).replace("T", " ")}
+          </div>
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-[13px] text-faint transition hover:bg-surface2 hover:text-ink"
+          >
+            ✕
+          </button>
         </div>
         <h2 className="my-1 text-[18px] font-bold tracking-tight text-ink">
           {RC_LABEL[effRc] ?? effRc}
@@ -46,11 +54,6 @@ export default function TicketDetailView({
           {conf != null ? (
             <Chip>
               Confidence <b className="text-ink">{conf}</b>
-            </Chip>
-          ) : null}
-          {t.override_rc ? (
-            <Chip>
-              ✏️ Override <b className="text-ink">{t.override_rc}</b>
             </Chip>
           ) : null}
         </div>
@@ -70,7 +73,7 @@ export default function TicketDetailView({
               {diff.map((d, i) => (
                 <ConfidenceBar
                   key={i}
-                  label={d.rc}
+                  label={RC_LABEL[d.rc] ?? d.rc}
                   why={d.why}
                   lead={i === 0}
                   pct={
@@ -100,7 +103,7 @@ export default function TicketDetailView({
         ) : null}
 
         <div className="flex items-center gap-2.5 rounded-[10px] bg-okSoft px-3 py-2.5 text-[12.5px] leading-snug text-ok">
-          🛡️ Diagnosis is grounded only in cues from the ticket — no invented telemetry (timestamps,
+          Diagnosis is grounded only in cues from the ticket — no invented telemetry (timestamps,
           “record found”, …).
         </div>
 
@@ -109,7 +112,7 @@ export default function TicketDetailView({
             <div className="flex flex-col gap-1">
               {(t.to_confirm?.length ? t.to_confirm : ["—"]).map((c, i) => (
                 <div key={i} className="text-[13px] text-ink">
-                  ☐ {c}
+                  {c}
                 </div>
               ))}
             </div>
@@ -126,33 +129,14 @@ export default function TicketDetailView({
       </div>
 
       {/* Actions */}
-      <div className="flex flex-wrap items-center gap-2.5 border-t border-hborder p-4">
+      <div className="flex items-center gap-2.5 border-t border-hborder p-4">
         <button
           onClick={() => onPatch({ status: "done" })}
           disabled={t.status === "done"}
           className="flex-1 rounded-[11px] bg-hred px-3 py-2.5 text-[13px] font-semibold text-white transition hover:bg-hredStrong disabled:opacity-50"
         >
-          ✔️ Mark resolved
+          Mark resolved
         </button>
-        <div className="flex flex-1 items-center gap-2">
-          <select
-            value={ovr}
-            onChange={(e) => setOvr(e.target.value)}
-            className="min-w-0 flex-1 rounded-[11px] border border-hborder bg-surface2 px-3 py-2.5 text-[13px] text-ink outline-none"
-          >
-            {RC_OPTIONS.map((rc) => (
-              <option key={rc} value={rc}>
-                {rc}
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={() => onPatch({ override_rc: ovr })}
-            className="rounded-[11px] border border-hborder bg-surface2 px-3 py-2.5 text-[13px] font-semibold text-ink transition hover:border-hborderStrong"
-          >
-            ✏️ Override RC
-          </button>
-        </div>
       </div>
     </div>
   );

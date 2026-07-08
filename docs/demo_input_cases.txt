@@ -1,0 +1,53 @@
+KICH BAN DEMO — CAC INPUT MAU DE DAN VAO O CHAT /customer
+============================================================
+(Xem dien giai chi tiet + ky vong tung ca trong docs/demo_script.md)
+(Xem doan thuyet trinh mo dau trong docs/demo_presentation.md)
+
+
+[CASE 1] DE #1 — TCU_OFFLINE (khong tin hieu / xe khong phan hoi)
+------------------------------------------------------------
+My Vehicle Finder subscription shows active in the app, but the car itself just won't
+respond -- it's been sitting in an underground garage at work for the past ten days and
+every remote command times out.
+
+Ky vong: Root cause = TCU_OFFLINE | Runbook RB-TCU-04 | Difficulty easy | Confidence ~0.75-0.80
+
+
+[CASE 2] DE #2 — ENTITLEMENT_CACHE_STALE (active tren web, app hien khong dung)
+-------------------------------------------------------------
+Remote Climate worked before without any issue, and now the app just shows it as
+unavailable -- yet my account page clearly shows it as active. Logging out and logging
+back in fixes it for a few minutes, then it flickers off again.
+
+Ky vong: Root cause = ENTITLEMENT_CACHE_STALE | Runbook RB-CACHE-02 | Difficulty easy | Confidence ~0.70-0.78
+
+
+[CASE 3] KHO — ELIGIBILITY_RULE_CONFLICT (da tra tien 2 lan van bi chan, combo khac vung)
+------------------------------------------------------------
+I've already paid for the Touring package twice trying to get this sorted, but the app
+keeps prompting me to subscribe like it was never bought. I'm driving a Civic here in
+Canada, and this has been happening every single day since day one -- it's not a
+one-off glitch.
+
+Ky vong: Root cause = ELIGIBILITY_RULE_CONFLICT | Runbook RB-ELIG-05 | Difficulty hard | Confidence ~0.65-0.75
+Luu y: khong tra the tu xu ly, chuyen thang ticket noi bo ngay (khong can bam "Need an agent").
+(Combo Canada/Civic/Touring — khac voi vi du CR-V/US-West thuong dung, van la 1 trap-combo
+hop le trong ELIGIBILITY_MATRIX de nhan dien ELIGIBILITY_RULE_CONFLICT.)
+
+
+[CASE 4] ABSTAIN — khong du thong tin (honesty / no hallucination)
+------------------------------------------------------------
+I just noticed I've been charged twice for the same subscription this month and I want
+the extra charge disputed and refunded.
+
+Ky vong: Difficulty = abstain | Confidence <= 0.45 | Runbook trong
+Diem nhan: day la khieu nai billing/refund — nam ngoai catalog 3 root cause (khong co cue
+TCU/CACHE/ELIGIBILITY nao) -> model tu choi ket luan bua thay vi gan dai mot RC.
+
+
+------------------------------------------------------------
+THU TU DE XUAT KHI TRINH BAY: Case 1 -> Case 2 -> Case 3 -> Case 4
+(1&2 de so sanh phan biet cue; 3 cho thay auto-routing de/kho; 4 la diem nhan ket demo)
+
+
+

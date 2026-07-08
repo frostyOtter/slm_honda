@@ -37,8 +37,13 @@ export default function ServicesPage() {
 
   async function patch(p: { status?: string; override_rc?: string }) {
     if (!selId) return;
-    const updated = await api.patchTicket(selId, p);
-    setDetail(updated);
+    await api.patchTicket(selId, p);
+    if (p.status === "done") {
+      // Resolved tickets drop out of the pending queue — clear the detail pane too.
+      setSelId(null);
+    } else {
+      setDetail(await api.ticket(selId));
+    }
     refreshList();
   }
 
@@ -56,8 +61,7 @@ export default function ServicesPage() {
             Honda Resolver — Internal
           </div>
           <div className="mt-0.5 text-[12.5px] text-muted">
-            Ticket queue (created from the Customer tab) · Mode{" "}
-            <b className="text-ink">{cfg?.mode ?? "…"}</b>
+            Ticket queue (created from the Customer tab)
             {cfg ? (
               <>
                 {" "}
@@ -75,7 +79,7 @@ export default function ServicesPage() {
         {/* Hàng đợi */}
         <div>
           <div className="mb-2 flex items-center justify-between gap-2.5">
-            <span className="text-[14px] font-bold text-ink">📥 Ticket queue</span>
+            <span className="text-[14px] font-bold text-ink">Ticket queue</span>
             <span className="rounded-full border border-hborder bg-surface2 px-2.5 py-0.5 text-[12px] font-semibold text-muted">
               {tickets.length} tickets · {nPending} pending
             </span>
@@ -102,10 +106,10 @@ export default function ServicesPage() {
         {/* Chi tiết */}
         <div>
           {detail ? (
-            <TicketDetailView t={detail} onPatch={patch} />
+            <TicketDetailView t={detail} onPatch={patch} onClose={() => setSelId(null)} />
           ) : (
             <div className="rounded-2xl border border-hborder bg-surface p-6 text-center text-[13px] text-muted shadow-h">
-              👈 Select a ticket from the queue to view its details.
+              Select a ticket from the queue to view its details.
             </div>
           )}
         </div>
@@ -135,7 +139,7 @@ function QueueCard({
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
           <PriorityDot difficulty={t.difficulty} />
-          💬 {t.customer?.name || "Chat guest"}
+          {t.customer?.name || "Chat guest"}
         </span>
         <span className="whitespace-nowrap text-[0.78rem] text-faint">{when}</span>
       </div>

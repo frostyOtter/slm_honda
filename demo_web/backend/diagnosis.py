@@ -1,15 +1,23 @@
 """Lõi chẩn đoán — port từ app.py cũ, bỏ Streamlit.
 
 `load_model` trả None nếu thiếu GPU/torch/adapter → chạy DEMO mode từ ground truth
-(vẫn trung thực, offline). `diagnose` chạy model 1 lần rồi dựng kết quả (res + sub_cause +
-difficulty + rag) như `_diagnose` cũ trong app.py.
+(vẫn trung thực, offline). `diagnose` chạy model 1 lần rồi dựng kết quả (res + difficulty +
+rag) như `_diagnose` cũ trong app.py.
+
+Engine ưu tiên **vLLM** (``init_vllm_engine``, nạp 1 lần ở FastAPI startup — xem
+``app.py``'s lifespan) cho tốc độ decode + streaming từng token thật; nếu vLLM không cài
+được / init lỗi / ``HONDA_ENGINE=transformers``, rơi về đường transformers/PEFT cũ (lazy,
+nạp ở request đầu tiên) — vẫn closed-book offline, không phải serving layer.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
+import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +27,17 @@ from slm_coach.ground_truth import SYSTEM_PROMPT
 from slm_coach.oracle import parse_output
 
 from .constants import (
-    _SUBCAUSE_CUES,
     ADAPTER,
     BASE,
+    DEMO_CHUNK_CHARS,
+    DEMO_CHUNK_DELAY_S,
+    ENGINE,
     FORCE_DEMO,
     FOUR_BIT,
     MAX_NEW_TOKENS,
-    SUBCAUSE_DIFFICULTY,
+    RC_DIFFICULTY,
+    VLLM_GPU_MEM_UTIL,
+    VLLM_MAX_MODEL_LEN,
 )
 
 log = logging.getLogger("demo_web.diagnosis")
@@ -37,30 +49,100 @@ _LOAD_LOCK = threading.Lock()
 _GEN_LOCK = threading.Lock()
 _RAG: RagBaseline | None = None
 
-
-def mock_subcause(rc: str, complaint: str) -> str | None:
-    """Đoán sub_cause (MOCK) từ RC + cue trong lời than. Fallback = sub_cause đầu của RC."""
-    if rc not in SUBCAUSE_DIFFICULTY:
-        return None
-    low = (complaint or "").lower()
-    for r, sc, kws in _SUBCAUSE_CUES:
-        if r == rc and any(k in low for k in kws):
-            return sc
-    d = SUBCAUSE_DIFFICULTY[rc]
-    pool = d["easy"] or d["hard"]
-    return pool[0] if pool else None
+# vLLM (async engine, nạp 1 lần ở startup — xem init_vllm_engine). None => chưa init/lỗi/tắt.
+_VLLM_ENGINE: Any | None = None
+_VLLM_TOKENIZER: Any | None = None
 
 
-def difficulty_of(rc: str, sub_cause: str | None) -> str:
-    """'easy' | 'hard' | 'abstain' theo bảng sub_cause (doc §1b)."""
-    if rc == "INSUFFICIENT_EVIDENCE" or not sub_cause:
-        return "abstain"
-    d = SUBCAUSE_DIFFICULTY.get(rc, {})
-    if sub_cause in d.get("easy", []):
-        return "easy"
-    if sub_cause in d.get("hard", []):
-        return "hard"
-    return "abstain"
+def difficulty_of(rc: str | None) -> str:
+    """'easy' | 'hard' | 'abstain' theo RC (doc §1b)."""
+    return RC_DIFFICULTY.get(rc or "", "abstain")
+
+
+def _merged_checkpoint_dir(adapter_dir: Path) -> Path:
+    return adapter_dir.parent / f"{adapter_dir.name}-merged"
+
+
+def _ensure_merged_checkpoint(adapter_dir: Path) -> Path:
+    """Merge LoRA vào base weights 1 lần, cache lại trên đĩa — vLLM nạp thẳng checkpoint đã
+    merge như 1 base model bình thường, KHÔNG dùng cơ chế LoRA của vLLM.
+
+    Lý do: LoRA của vLLM cho kiến trúc hybrid linear-attention của Qwen3.5 (module tùy biến
+    ``in_proj_a``/``in_proj_b``/...) còn non — đã kiểm chứng thực nghiệm rằng nó âm thầm bỏ
+    qua các tên module không khớp ``packed_modules_mapping`` của vLLM thay vì báo lỗi, nên
+    phần lớn hiệu ứng fine-tune biến mất mà không có cảnh báo nào (khớp issue đã biết
+    vllm-project/vllm#38085). Merge sẵn tránh hoàn toàn lớp tương thích LoRA đó.
+    """
+    merged = _merged_checkpoint_dir(adapter_dir)
+    if (merged / "config.json").exists():
+        return merged
+    import shutil
+
+    import torch
+    from huggingface_hub import hf_hub_download
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+    log.info("merging LoRA adapter into base weights (1 lần, cache tại %s)", merged)
+    # AutoModelForImageTextToText (not AutoModelForCausalLM) — the base checkpoint's declared
+    # architecture is Qwen3_5ForConditionalGeneration (a VL wrapper); loading/saving through the
+    # wrong Auto class here writes a text-only config.json vLLM's Qwen3.5 handler can't process
+    # (it always expects the full multimodal config shape, even for text-only use).
+    base = AutoModelForImageTextToText.from_pretrained(
+        BASE, torch_dtype=torch.bfloat16, device_map="auto"
+    )
+    model = PeftModel.from_pretrained(base, str(adapter_dir)).merge_and_unload()
+    tok = AutoTokenizer.from_pretrained(str(adapter_dir))
+    merged.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(str(merged))
+    tok.save_pretrained(str(merged))
+    del model, base
+    torch.cuda.empty_cache()
+    # save_pretrained() above only wrote the text tokenizer — vLLM's multimodal processor
+    # setup still needs the base checkpoint's (unused but required) image preprocessor config.
+    preprocessor = hf_hub_download(BASE, "preprocessor_config.json")
+    shutil.copy(preprocessor, merged / "preprocessor_config.json")
+    return merged
+
+
+async def init_vllm_engine() -> None:
+    """Nạp engine vLLM 1 lần (gọi ở FastAPI startup — cần chạy trong event loop đang sống vì
+    ``AsyncLLMEngine`` gắn với loop hiện tại). No-op nếu ``FORCE_DEMO``, ``HONDA_ENGINE`` không
+    cho phép vLLM, package chưa cài, hoặc init lỗi — khi đó đường transformers/PEFT lazy cũ
+    trong :func:`load_model` tự động đảm nhiệm thay (xem :func:`resolve_loaded`).
+    """
+    global _VLLM_ENGINE, _VLLM_TOKENIZER
+    if FORCE_DEMO or ENGINE not in ("auto", "vllm"):
+        return
+    try:
+        from transformers import AutoTokenizer
+        from vllm import AsyncEngineArgs, AsyncLLMEngine
+
+        adapter = Path(ADAPTER)
+        model_source = BASE
+        if adapter.exists():
+            merged = await asyncio.to_thread(_ensure_merged_checkpoint, adapter)
+            model_source = str(merged)
+
+        engine = AsyncLLMEngine.from_engine_args(
+            AsyncEngineArgs(
+                model=model_source,
+                dtype="bfloat16",
+                gpu_memory_utilization=VLLM_GPU_MEM_UTIL,
+                max_model_len=VLLM_MAX_MODEL_LEN,
+                enable_prefix_caching=True,  # system prompt giống hệt mỗi request -> TTFT nhanh hơn
+                max_num_seqs=4,  # demo chỉ 1 user cùng lúc, không cần dự phòng batch lớn
+            )
+        )
+        tok = AutoTokenizer.from_pretrained(model_source)
+
+        _VLLM_ENGINE, _VLLM_TOKENIZER = engine, tok
+        log.info("vLLM engine loaded (model=%s)", model_source)
+    except Exception as exc:  # noqa: BLE001 - any failure → fall back to transformers/DEMO
+        log.warning(
+            "vLLM engine not loaded (%s); falling back to transformers/DEMO", type(exc).__name__
+        )
+        _VLLM_ENGINE = None
 
 
 def load_model() -> tuple[object, object] | None:
@@ -118,8 +200,17 @@ def _do_load_model() -> tuple[object, object] | None:
         return None
 
 
+def resolve_loaded() -> tuple[object, object] | None:
+    """``loaded`` cho đường transformers — bỏ qua hoàn toàn nếu vLLM đã sẵn sàng (tránh nạp
+    thêm 1 bản model transformers song song, tốn gấp đôi VRAM).
+    """
+    return None if _VLLM_ENGINE is not None else load_model()
+
+
 def mode() -> str:
-    """'SLM' nếu nạp được model, ngược lại 'DEMO'."""
+    """'SLM' nếu nạp được model (vLLM hoặc transformers), ngược lại 'DEMO'."""
+    if _VLLM_ENGINE is not None:
+        return "SLM"
     return "DEMO" if load_model() is None else "SLM"
 
 
@@ -148,7 +239,9 @@ class _SubstringStop:
         return False
 
 
-def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str, float, int]:
+def _generate_transformers(
+    complaint: str, loaded: tuple[object, object] | None
+) -> tuple[str, float, int]:
     """Return (assistant_text, latency_s, new_tokens) — model nếu có, không thì ground-truth demo.
 
     ``new_tokens`` là tổng số token model thực sự sinh ra (qua mọi stage `gen_from`) — dùng để
@@ -165,6 +258,10 @@ def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str,
     if loaded is None:
         case = answer_for_complaint(complaint)
         text = assistant_content(case.think, case.resolution)
+        # Ground truth sinh xong tức thì — thêm độ trễ giả để không lộ liễu là mock (khớp thời
+        # gian với bản stream ở _generate_stream_transformers bên dưới).
+        n_chunks = -(-len(text) // DEMO_CHUNK_CHARS)  # ceil division
+        time.sleep(n_chunks * DEMO_CHUNK_DELAY_S)
         return text, time.perf_counter() - t0, 0
     import torch
     from transformers import StoppingCriteriaList
@@ -220,7 +317,7 @@ def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str,
     return text.strip(), time.perf_counter() - t0, new_tokens
 
 
-def generate_stream(
+def _generate_stream_transformers(
     complaint: str, loaded: tuple[object, object] | None, result: dict[str, Any]
 ) -> Any:
     """Yield incremental text deltas while generating; fill ``result`` when done.
@@ -234,9 +331,11 @@ def generate_stream(
     if loaded is None:
         case = answer_for_complaint(complaint)
         text = assistant_content(case.think, case.resolution)
-        chunk = 40
-        for i in range(0, len(text), chunk):
-            yield text[i : i + chunk]
+        # Ground truth sinh xong tức thì — giả lập hiệu ứng "đang gõ" bằng cách nhả từng đoạn
+        # nhỏ kèm độ trễ, thay vì đẩy nguyên khối text ra 1 lần (nhìn rõ là giả/instant).
+        for i in range(0, len(text), DEMO_CHUNK_CHARS):
+            yield text[i : i + DEMO_CHUNK_CHARS]
+            time.sleep(DEMO_CHUNK_DELAY_S)
         result["text"] = text
         result["latency"] = time.perf_counter() - t0
         result["new_tokens"] = 0
@@ -325,6 +424,134 @@ def generate_stream(
     result["new_tokens"] = new_tokens
 
 
+def _vllm_prompt(complaint: str) -> str:
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": complaint},
+    ]
+    return _VLLM_TOKENIZER.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+
+async def _vllm_stage(
+    prompt: str, stop_substr: str | None, max_tokens: int, out: dict[str, Any]
+) -> AsyncIterator[str]:
+    """Stream one vLLM generation stage; deltas are yielded, final text/hit/new_tokens land in
+    ``out`` (async generators can't carry a ``return`` value like ``yield from`` can).
+    """
+    from vllm import SamplingParams
+
+    sp = SamplingParams(
+        temperature=0.0,
+        max_tokens=max_tokens,
+        stop=[stop_substr] if stop_substr else None,
+        include_stop_str_in_output=True,
+    )
+    req_id = f"honda-{uuid.uuid4().hex}"
+    prev = ""
+    n_new = 0
+    async for chunk in _VLLM_ENGINE.generate(prompt, sp, request_id=req_id):
+        cur = chunk.outputs[0].text
+        delta = cur[len(prev) :]
+        prev = cur
+        n_new = len(chunk.outputs[0].token_ids)
+        if delta:
+            yield delta
+    out["text"] = prev
+    out["hit"] = bool(stop_substr and prev.endswith(stop_substr))
+    out["n_new"] = n_new
+
+
+async def _generate_stream_vllm(complaint: str, result: dict[str, Any]) -> AsyncIterator[str]:
+    """VLLM equivalent of :func:`_generate_stream_transformers` — same two-stage skip-artifacts
+    splice, real per-token streaming via ``AsyncLLMEngine`` instead of a background thread.
+    """
+    t0 = time.perf_counter()
+    base_prompt = _vllm_prompt(complaint)
+    think_prefix = "<think>\n"
+    yield think_prefix
+    text = think_prefix
+
+    stage1: dict[str, Any] = {}
+    async for delta in _vllm_stage(
+        base_prompt + think_prefix, '"artifacts"', MAX_NEW_TOKENS, stage1
+    ):
+        yield delta
+    text += stage1["text"]
+    new_tokens = stage1["n_new"]
+
+    if stage1["hit"]:
+        idx = text.rfind('"artifacts"')
+        splice = ': {"rca_md": "", "work_order_md": "", "customer_email": "'
+        text = text[: idx + len('"artifacts"')] + splice
+        yield splice
+        stage2: dict[str, Any] = {}
+        async for delta in _vllm_stage(base_prompt + text, '"diagram_mermaid"', 400, stage2):
+            yield delta
+        new_tokens += stage2["n_new"]
+        if stage2["hit"]:
+            idx2 = stage2["text"].rfind('"diagram_mermaid"')
+            trimmed = stage2["text"][:idx2].rstrip().rstrip(",").rstrip()
+            tail = ', "diagram_mermaid": ""}}'
+            text = text + trimmed + tail
+        else:
+            text += stage2["text"]
+
+    result["text"] = text.strip()
+    result["latency"] = time.perf_counter() - t0
+    result["new_tokens"] = new_tokens
+
+
+async def _generate_vllm(complaint: str) -> tuple[str, float, int]:
+    """Non-streaming vLLM path: drain :func:`_generate_stream_vllm` and return the final tuple
+    (same contract as :func:`_generate_transformers`).
+    """
+    result: dict[str, Any] = {}
+    async for _delta in _generate_stream_vllm(complaint, result):
+        pass
+    return result["text"], result["latency"], result["new_tokens"]
+
+
+async def generate(complaint: str, loaded: tuple[object, object] | None) -> tuple[str, float, int]:
+    """Dispatch to vLLM (if the startup engine loaded) or the transformers/DEMO path."""
+    if _VLLM_ENGINE is not None:
+        return await _generate_vllm(complaint)
+    return await asyncio.to_thread(_generate_transformers, complaint, loaded)
+
+
+async def generate_stream(
+    complaint: str, loaded: tuple[object, object] | None, result: dict[str, Any]
+) -> AsyncIterator[str]:
+    """Dispatch to vLLM (real per-token streaming) or bridge the transformers/DEMO sync
+    generator onto the event loop without blocking it.
+    """
+    if _VLLM_ENGINE is not None:
+        async for delta in _generate_stream_vllm(complaint, result):
+            yield delta
+        return
+
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    sentinel = object()
+
+    def _worker() -> None:
+        try:
+            for delta in _generate_stream_transformers(complaint, loaded, result):
+                loop.call_soon_threadsafe(queue.put_nowait, delta)
+        except Exception as exc:  # noqa: BLE001 - relayed to the async consumer below
+            loop.call_soon_threadsafe(queue.put_nowait, exc)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, sentinel)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    while True:
+        item = await queue.get()
+        if item is sentinel:
+            return
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
 def _rag() -> RagBaseline:
     global _RAG
     if _RAG is None:
@@ -335,7 +562,7 @@ def _rag() -> RagBaseline:
 def finalize(
     complaint: str, text: str, latency: float, demo: bool, new_tokens: int = 0
 ) -> dict[str, Any]:
-    """Build the result dict (res + mock sub_cause/difficulty + rag) from generated text.
+    """Build the result dict (res + difficulty + rag) from generated text.
 
     Shared by the non-streaming (:func:`diagnose`) and streaming (SSE) request paths.
     ``new_tokens`` (0 in DEMO mode, where nothing is actually generated) feeds the
@@ -343,8 +570,7 @@ def finalize(
     """
     think, res = parse_output(text)
     rc = (res or {}).get("diagnosis", {}).get("leading_root_cause")
-    sub_cause = mock_subcause(rc, complaint) if rc else None
-    difficulty = difficulty_of(rc, sub_cause)
+    difficulty = difficulty_of(rc)
     tokens_per_s = new_tokens / latency if new_tokens and latency > 0 else None
     return {
         "complaint": complaint,
@@ -356,17 +582,17 @@ def finalize(
         "new_tokens": new_tokens,
         "tokens_per_s": tokens_per_s,
         "demo": demo,
-        "sub_cause": sub_cause,
         "difficulty": difficulty,
     }
 
 
-def diagnose(complaint: str) -> dict[str, Any]:
+async def diagnose(complaint: str) -> dict[str, Any]:
     """Chạy model 1 lần (non-streaming) → dựng result qua :func:`finalize`."""
-    loaded = load_model()
-    text, latency, new_tokens = generate(complaint, loaded)
+    loaded = resolve_loaded()
+    text, latency, new_tokens = await generate(complaint, loaded)
     if new_tokens:
         log.info(
             "generated %d tokens in %.2fs (%.1f tok/s)", new_tokens, latency, new_tokens / latency
         )
-    return finalize(complaint, text, latency, loaded is None, new_tokens)
+    demo = _VLLM_ENGINE is None and loaded is None
+    return finalize(complaint, text, latency, demo, new_tokens)

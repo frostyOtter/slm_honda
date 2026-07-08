@@ -3,7 +3,7 @@
 export function Pill({ status }: { status: string }) {
   const done = status === "done";
   const cls = done ? "bg-okSoft text-ok" : "bg-warnSoft text-warn";
-  const label = done ? "🟢 Resolved" : "🟡 Pending";
+  const label = done ? "Resolved" : "Pending";
   return (
     <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${cls}`}>
       {label}
@@ -71,38 +71,6 @@ export function ConfidenceBar({
           style={{ width: `${pct}%` }}
         />
       </div>
-    </div>
-  );
-}
-
-export function Stepper({ steps }: { steps: { label: string; done: boolean }[] }) {
-  return (
-    <div className="mt-4 flex items-start">
-      {steps.map((s, i) => {
-        const last = i === steps.length - 1;
-        return (
-          <div
-            key={i}
-            className={`relative flex-1 text-center text-[11px] ${
-              s.done ? "font-semibold text-ink" : "text-faint"
-            }`}
-          >
-            <span
-              className={`mx-auto mb-1.5 block h-[15px] w-[15px] rounded-full border-2 ${
-                s.done ? "border-hred bg-hred" : "border-hborderStrong bg-surface2"
-              }`}
-            />
-            {s.label}
-            {!last ? (
-              <span
-                className={`absolute top-[6px] left-[62%] right-[-38%] h-[2px] ${
-                  s.done ? "bg-hred" : "bg-hborderStrong"
-                }`}
-              />
-            ) : null}
-          </div>
-        );
-      })}
     </div>
   );
 }
