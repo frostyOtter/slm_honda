@@ -15,7 +15,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="font-sans antialiased">
-        <div className="mx-auto max-w-[1180px] px-5 pb-16 pt-6">
+        <div className="mx-auto max-w-[1440px] px-5 pb-16 pt-6">
           <TopBar />
           <main>{children}</main>
         </div>
